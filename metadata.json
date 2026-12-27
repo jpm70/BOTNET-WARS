@@ -1,0 +1,6 @@
+{
+  "name": "BOTNET WARS: Dominio Global",
+  "description": "Juego completo de estrategia tipo Risk temático de ciberseguridad con mapa mundial SVG de 42 nodos, IA táctica, cartas de red, misiones secretas y audio sintetizado.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
