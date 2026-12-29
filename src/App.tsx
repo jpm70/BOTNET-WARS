@@ -1,26 +1,16 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CardsModal } from './components/CardsModal';
-import { CombatModal } from './components/CombatModal';
-import { EventModal } from './components/EventModal';
-import { FortifyModal } from './components/FortifyModal';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CardsModal, CombatModal, FortifyModal } from './components/ActionModals';
 import { DeployStep, GameHud } from './components/GameHud';
-import { GlossaryModal } from './components/GlossaryModal';
-import { MissionModal } from './components/MissionModal';
+import { EventModal, GlossaryModal, MissionModal, QuizModal, VictoryModal } from './components/InfoModals';
 import { SetupModal } from './components/SetupModal';
 import { TitleOverlay } from './components/TitleOverlay';
-import { TriviaModal } from './components/TriviaModal';
-import { VictoryModal } from './components/VictoryModal';
 import { WorldMap } from './components/WorldMap';
-import {
-  aiChooseAttack,
-  aiChooseCardSet,
-  aiChooseDeployTerritory,
-  aiChooseFortify,
-} from './game/ai';
-import { CYBER_EVENTS, TRIVIA_QUESTIONS, TriviaQuestion } from './game/education';
-import { CONTINENTS, TERRITORIES } from './game/mapData';
+import { aiStep } from './game/ai';
+import { CYBER_EVENTS } from './game/education';
+import { TERRITORIES } from './game/mapData';
 import {
   advancePhase,
+  answerQuiz,
   canFortifyPath,
   closeCombatModal,
   confirmConquestMove,
@@ -29,830 +19,288 @@ import {
   executeBlitzCombat,
   executeCombatRound,
   executeFortify,
+  GameOptions,
   getAttackableTargets,
+  mustTradeCards,
+  openQuiz,
   startCombat,
   tradeCardSet,
   undeploySingleBot,
   undoLastDeploy,
 } from './game/rules';
 import { sound } from './game/sound';
-import { loadGameState, saveGameState } from './game/storage';
-import {
-  AIDifficulty,
-  ContinentId,
-  DeployMode,
-  GameMode,
-  GameState,
-  PlayerConfig,
-  TerritoryId,
-} from './game/types';
+import { loadGame, saveGame } from './game/storage';
+import type { DeployMode, GameMode, GameState, PlayerConfig, RegionId, TerritoryId } from './game/types';
+
+type Pair = { from: TerritoryId; to: TerritoryId };
+
+/** Sonidos según lo que ha cambiado entre dos estados */
+function playEffects(prev: GameState | null, next: GameState): void {
+  if (!prev) return;
+  if (next.screen === 'gameover' && prev.screen !== 'gameover') return sound.victory();
+  const kind = next.nextLogId > prev.nextLogId ? next.logs[0]?.kind : null;
+  if (kind === 'region') return sound.regionCapture();
+  if (kind === 'conquest' || kind === 'eliminate') return sound.conquest();
+  if (kind === 'card') return sound.cardTrade();
+  if (kind === 'fortify') return sound.fortify();
+  if (kind === 'attack') return (next.combat?.lastRoll?.defenderLosses ?? 0) > 0 ? sound.breachHit() : sound.defenseBlock();
+  if (next.quizCorrect > prev.quizCorrect) return sound.cardTrade();
+  if (next.reinforcementsLeft < prev.reinforcementsLeft && next.deployHistory.length > prev.deployHistory.length) return sound.deploy();
+}
 
 export default function App() {
-  const [savedGame, setSavedGame] = useState<GameState | null>(() => loadGameState());
-  const [game, setGame] = useState<GameState | null>(null);
-  const [screen, setScreen] = useState<'title' | 'setup' | 'playing' | 'gameover'>('title');
-
-  const [showCards, setShowCards] = useState(false);
-  const [showMission, setShowMission] = useState(false);
-  const [showGlossary, setShowGlossary] = useState(false);
-  const [activeTrivia, setActiveTrivia] = useState<TriviaQuestion | null>(null);
-  const [triviaOpen, setTriviaOpen] = useState(false);
+  const [game, setGame] = useState<GameState | null>(loadGame);
+  const [screen, setScreen] = useState<'title' | 'setup' | 'playing'>('title');
+  const [modal, setModal] = useState<'cards' | 'mission' | 'glossary' | null>(null);
   const [deployStep, setDeployStep] = useState<DeployStep>(1);
-  const [fortifyPair, setFortifyPair] = useState<{ fromId: TerritoryId; toId: TerritoryId } | null>(null);
-  const [highlightedContinent, setHighlightedContinent] = useState<ContinentId | null>(null);
-  const [pulseTerritoryId, setPulseTerritoryId] = useState<TerritoryId | null>(null);
-  const [aiLine, setAiLine] = useState<{ from: TerritoryId; to: TerritoryId } | null>(null);
-  const [aiBusy, setAiBusy] = useState(false);
+  const [move, setMove] = useState<Pair | null>(null);
+  const [rolling, setRolling] = useState(false);
+  const [region, setRegion] = useState<RegionId | null>(null);
+  const [infoId, setInfoId] = useState<TerritoryId | null>(null);
+  const [pulse, setPulse] = useState<TerritoryId | null>(null);
+  const [line, setLine] = useState<Pair | null>(null);
+  const [fastAi, setFastAi] = useState(false);
   const [muted, setMuted] = useState(() => sound.isMuted());
   const [toast, setToast] = useState<string | null>(null);
+  const stateRef = useRef(game);
 
-  const toastTimerRef = useRef<number | null>(null);
-  const pulseTimerRef = useRef<number | null>(null);
-  const gameRef = useRef<GameState | null>(null);
-  gameRef.current = game;
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+  /** Único punto por el que cambia la partida: guarda y hace sonar lo que corresponda */
+  const update = useCallback((change: (g: GameState) => GameState) => {
+    const prev = stateRef.current;
+    if (!prev) return;
+    const next = change(prev);
+    if (next === prev) return;
+    stateRef.current = next;
+    setGame(next);
+    saveGame(next);
+    playEffects(prev, next);
   }, []);
 
-  const triggerPulse = useCallback((tid: TerritoryId) => {
-    setPulseTerritoryId(tid);
-    if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
-    pulseTimerRef.current = window.setTimeout(() => setPulseTerritoryId(null), 350);
-  }, []);
-
-  // Sync body[data-state] for accessibility & testing
   useEffect(() => {
-    document.body.dataset.state =
-      screen === 'gameover' ? 'gameover' : screen === 'playing' ? 'playing' : 'title';
-  }, [screen]);
-
-  // Autosave to localStorage
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
   useEffect(() => {
-    if (game && (game.screen === 'playing' || game.screen === 'gameover')) {
-      saveGameState(game);
-      setSavedGame(game);
-    }
-  }, [game]);
+    if (!pulse) return;
+    const t = setTimeout(() => setPulse(null), 320);
+    return () => clearTimeout(t);
+  }, [pulse]);
 
-  // ?autostart=1 support to jump directly into active gameplay
-  const autoStartedRef = useRef(false);
-  useEffect(() => {
-    if (autoStartedRef.current) return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      autoStartedRef.current = true;
-      const defaultPlayers: PlayerConfig[] = [
-        { id: 'p1', name: 'RedTeam', colorId: 'red', isAI: false },
-        { id: 'p2', name: 'BlueShield', colorId: 'blue', isAI: true },
-        { id: 'p3', name: 'ZeroDay', colorId: 'green', isAI: true },
-      ];
-      const next = createNewGame(defaultPlayers, 'domination', 'auto', Math.random, {
-        aiDifficulty: 'tactical',
-        educationalMode: true,
-        colorblindMode: false,
-      });
-      setGame(next);
-      setScreen('playing');
-    }
-  }, []);
+  const player = game?.players[game.currentPlayerIndex] ?? null;
+  const humans = game?.players.filter((p) => !p.isAI) ?? [];
+  // En el turno de la CPU solo se pueden mirar las cartas propias si juega una única persona
+  const viewer = player && !player.isAI ? player : humans.length === 1 ? humans[0] : null;
+  const playing = screen === 'playing' && game !== null;
+  const event = game?.activeEventId ? CYBER_EVENTS.find((e) => e.id === game.activeEventId) : undefined;
+  const finished = game?.screen === 'gameover';
 
-  // Start new game from setup modal
-  const handleStartGame = useCallback(
-    (
-      configs: PlayerConfig[],
-      gameMode: GameMode,
-      deployMode: DeployMode,
-      options: { aiDifficulty: AIDifficulty; educationalMode: boolean; colorblindMode: boolean }
-    ) => {
-      sound.click();
-      const next = createNewGame(configs, gameMode, deployMode, Math.random, options);
-      setGame(next);
-      setScreen('playing');
-      setShowCards(false);
-      setShowMission(false);
-      setShowGlossary(false);
-      setTriviaOpen(false);
-      setActiveTrivia(null);
-      setDeployStep(1);
-      setFortifyPair(null);
-      setAiLine(null);
-      setAiBusy(false);
-      if (document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
-      }
-      showToast(
-        deployMode === 'manual'
-          ? 'Despliegue inicial manual activo.'
-          : `Turno de ${next.players[0].name}: +${next.reinforcementsLeft} bots.`
-      );
-    },
-    [showToast]
-  );
-
-  const handleContinueSaved = useCallback(() => {
-    if (!savedGame) return;
-    sound.click();
-    setGame(savedGame);
-    setScreen(savedGame.screen === 'gameover' ? 'gameover' : 'playing');
-    setShowCards(false);
-    setShowMission(false);
-    setShowGlossary(false);
-    setTriviaOpen(false);
-    setActiveTrivia(null);
+  const resetUi = () => {
+    setModal(null);
+    setMove(null);
+    setLine(null);
+    setInfoId(null);
     setDeployStep(1);
-    setFortifyPair(null);
-    setAiLine(null);
-    setAiBusy(false);
-  }, [savedGame]);
+    setRolling(false);
+  };
 
-  const handleBackToTitle = useCallback(() => {
-    sound.click();
+  const start = (configs: PlayerConfig[], mode: GameMode, deploy: DeployMode, options: GameOptions) => {
+    const next = createNewGame(configs, mode, deploy, Math.random, options);
+    stateRef.current = next;
+    setGame(next);
+    saveGame(next);
+    resetUi();
+    setScreen('playing');
+  };
+
+  const exit = () => {
+    resetUi();
+    // Una partida terminada ya no se puede continuar
+    if (stateRef.current?.screen === 'gameover') {
+      stateRef.current = null;
+      setGame(null);
+    }
     setScreen('title');
-    setShowCards(false);
-    setShowMission(false);
-    setShowGlossary(false);
-    setTriviaOpen(false);
-    setActiveTrivia(null);
-    setFortifyPair(null);
-    setAiLine(null);
-    setAiBusy(false);
-  }, []);
+  };
 
-  // Title Enter/Space handshake & Escape closes modals
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) {
-        return;
-      }
-      if (screen === 'title' && (e.key === 'Enter' || e.key === ' ')) {
-        e.preventDefault();
-        setScreen('setup');
-        return;
-      }
-      if (e.key === 'Escape') {
-        if (triviaOpen) setTriviaOpen(false);
-        else if (showGlossary) setShowGlossary(false);
-        else if (gameRef.current?.activeEventId) {
-          setGame((prev) => (prev ? { ...prev, activeEventId: null } : prev));
-        } else if (showCards) setShowCards(false);
-        else if (showMission) setShowMission(false);
-        else if (fortifyPair) setFortifyPair(null);
-        else if (gameRef.current?.combat && !gameRef.current.combat.conquered && !gameRef.current.combat.isRolling) {
-          setGame((prev) => (prev ? closeCombatModal(prev) : prev));
-        } else if (screen === 'setup') {
-          setScreen('title');
-        }
-      }
-      if (e.key === 'm' || e.key === 'M') {
-        setMuted(sound.toggleMute());
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, showCards, showMission, showGlossary, triviaOpen, fortifyPair]);
+  const clickNode = (id: TerritoryId, five: boolean) => {
+    const g = stateRef.current;
+    if (!g || !player || player.isAI || g.combat || g.screen !== 'playing') return;
+    const t = g.territories[id];
+    const mine = t.ownerId === player.id;
+    if (mustTradeCards(g)) return setModal('cards');
 
-  // Open cards modal automatically when player is forced to trade mid-turn
-  useEffect(() => {
-    if (!game || screen !== 'playing') return;
-    const p = game.players[game.currentPlayerIndex];
-    if (!p.isAI && game.mustTradeMidTurn && p.cards.length >= 5 && !game.combat) {
-      setShowCards(true);
+    if (g.phase === 'setup_deploy' || g.reinforcementsLeft > 0) {
+      if (!mine) return setToast('Ese nodo no es tuyo.');
+      setPulse(id);
+      return update((s) => deployBots(s, id, s.phase === 'setup_deploy' ? 1 : five ? 5 : deployStep === 'max' ? s.reinforcementsLeft : deployStep));
     }
-  }, [game?.mustTradeMidTurn, game?.combat, game?.currentPlayerIndex, game?.players, screen]);
+    if (g.phase === 'reinforce') return setToast('Ya está todo colocado. Pasa al ataque.');
 
-  // Check victory transition
-  useEffect(() => {
-    if (game && game.screen === 'gameover' && screen !== 'gameover') {
-      sound.victory();
-      setScreen('gameover');
-      setAiLine(null);
-      setAiBusy(false);
+    if (g.phase === 'attack') {
+      if (!mine) {
+        if (!g.selectedFrom) return setToast('Elige primero un nodo tuyo con 2 bots o más.');
+        const next = startCombat(g, g.selectedFrom, id);
+        if (next === g) return setToast(`${TERRITORIES[g.selectedFrom].name} no tiene enlace con ${TERRITORIES[id].name}.`);
+        return update(() => next);
+      }
+      if (g.selectedFrom === id) return update((s) => ({ ...s, selectedFrom: null }));
+      if (t.bots < 2) return setToast('Hacen falta 2 bots para atacar desde ahí.');
+      if (getAttackableTargets(g.territories, player.id, id, g.cutLink).length === 0) return setToast('Ese nodo no tiene enemigos al lado.');
+      sound.click();
+      return update((s) => ({ ...s, selectedFrom: id }));
     }
-  }, [game?.screen, screen]);
 
-  // ================= TERRITORY CLICK HANDLER =================
-  const handleTerritoryClick = useCallback(
-    (id: TerritoryId, shiftKey?: boolean) => {
-      if (!game || screen !== 'playing' || game.combat || aiBusy) return;
-      const player = game.players[game.currentPlayerIndex];
-      if (!player || player.isAI) return;
-      const terr = game.territories[id];
-
-      if (game.phase === 'setup_deploy' || game.phase === 'reinforce') {
-        if (terr.ownerId !== player.id) {
-          showToast('Selecciona uno de tus propios nodos.');
-          return;
-        }
-        if (game.phase === 'reinforce' && game.reinforcementsLeft <= 0) {
-          showToast('Ya colocaste todos tus bots. Avanza a Ataque.');
-          return;
-        }
-        if (game.phase === 'reinforce' && player.cards.length >= 5) {
-          setShowCards(true);
-          showToast('Debes canjear cartas primero (5+ en mano).');
-          return;
-        }
-        const amount =
-          game.phase === 'setup_deploy'
-            ? 1
-            : shiftKey
-              ? 5
-              : deployStep === 'max'
-                ? game.reinforcementsLeft
-                : deployStep;
-        sound.deploy();
-        triggerPulse(id);
-        setGame((prev) => (prev ? deployBots(prev, id, amount) : prev));
-        return;
-      }
-
-      if (game.phase === 'attack') {
-        if (game.mustTradeMidTurn && player.cards.length >= 5) {
-          setShowCards(true);
-          return;
-        }
-        // Clicking own territory selects it as attacker source (if >=2 bots)
-        if (terr.ownerId === player.id) {
-          if (game.selectedFrom === id) {
-            setGame((prev) => (prev ? { ...prev, selectedFrom: null, selectedTo: null } : prev));
-            return;
-          }
-          if (terr.bots < 2) {
-            showToast('Necesitas al menos 2 bots para atacar desde este nodo.');
-            return;
-          }
-          const targets = getAttackableTargets(game.territories, player.id, id);
-          if (targets.length === 0) {
-            showToast('Este nodo no tiene fronteras enemigas.');
-            return;
-          }
-          sound.click();
-          setGame((prev) => (prev ? { ...prev, selectedFrom: id, selectedTo: null } : prev));
-          return;
-        }
-
-        // Clicking enemy territory initiates combat if valid adjacent target
-        if (game.selectedFrom) {
-          const validTargets = getAttackableTargets(game.territories, player.id, game.selectedFrom);
-          if (validTargets.includes(id)) {
-            sound.click();
-            setGame((prev) => (prev ? startCombat(prev, prev.selectedFrom!, id) : prev));
-          } else {
-            showToast('Ese nodo enemigo no es adyacente al nodo seleccionado.');
-          }
-        } else {
-          showToast('Primero selecciona un nodo propio con ≥ 2 bots.');
-        }
-        return;
-      }
-
-      if (game.phase === 'fortify') {
-        if (game.fortifyUsed) {
-          showToast('Ya realizaste la fortificación de este turno.');
-          return;
-        }
-        if (terr.ownerId !== player.id) {
-          showToast('Solo puedes fortificar entre nodos propios.');
-          return;
-        }
-        if (!game.selectedFrom) {
-          if (terr.bots < 2) {
-            showToast('Necesitas al menos 2 bots para mover tropas.');
-            return;
-          }
-          sound.click();
-          setGame((prev) => (prev ? { ...prev, selectedFrom: id } : prev));
-          return;
-        }
-        if (game.selectedFrom === id) {
-          setGame((prev) => (prev ? { ...prev, selectedFrom: null } : prev));
-          return;
-        }
-        if (canFortifyPath(game.territories, player.id, game.selectedFrom, id)) {
-          sound.click();
-          setFortifyPair({ fromId: game.selectedFrom, toId: id });
-        } else if (terr.bots >= 2) {
-          sound.click();
-          setGame((prev) => (prev ? { ...prev, selectedFrom: id } : prev));
-          showToast('Sin ruta propia conectada; origen actualizado.');
-        } else {
-          showToast('No existe una cadena conectada de nodos propios hacia ese destino.');
-        }
-      }
-    },
-    [game, screen, aiBusy, deployStep, showToast, triggerPulse]
-  );
-
-  const handleTerritoryRightClick = useCallback(
-    (id: TerritoryId) => {
-      if (!game || screen !== 'playing' || game.combat || aiBusy) return;
-      const player = game.players[game.currentPlayerIndex];
-      if (!player || player.isAI || game.phase !== 'reinforce') return;
-      const next = undeploySingleBot(game, id);
-      if (next !== game) {
-        sound.click();
-        setGame(next);
-      }
-    },
-    [game, screen, aiBusy]
-  );
-
-  const handleUndoDeploy = useCallback(() => {
-    setGame((prev) => {
-      if (!prev) return prev;
-      const next = undoLastDeploy(prev);
-      if (next !== prev) {
-        sound.click();
-        showToast('Último despliegue deshecho.');
-      }
-      return next;
-    });
-  }, [showToast]);
-
-  const handleToggleColorblind = useCallback(() => {
+    if (g.fortifyUsed) return setToast('Ya has hecho el traslado de este turno.');
+    if (!mine) return setToast('Solo se trasladan bots entre nodos tuyos.');
+    if (g.selectedFrom === id) return update((s) => ({ ...s, selectedFrom: null }));
+    if (g.selectedFrom && canFortifyPath(g.territories, player.id, g.selectedFrom, id, g.cutLink)) return setMove({ from: g.selectedFrom, to: id });
+    if (t.bots < 2) return setToast(g.selectedFrom ? 'No hay camino por nodos tuyos hasta ahí.' : 'Ese nodo solo tiene 1 bot.');
     sound.click();
-    setGame((prev) => (prev ? { ...prev, colorblindMode: !prev.colorblindMode } : prev));
-  }, []);
+    update((s) => ({ ...s, selectedFrom: id }));
+  };
 
-  const handleOpenTrivia = useCallback(() => {
-    const curr = gameRef.current;
-    if (!curr) return;
-    const player = curr.players[curr.currentPlayerIndex];
-    if (!player || player.isAI || curr.phase !== 'reinforce') return;
-    const usedKey = `${curr.turnNumber}-${player.id}`;
-    if ((curr.triviaUsedKeys ?? []).includes(usedKey)) return;
+  const removeBot = (id: TerritoryId) => player && !player.isAI && update((s) => undeploySingleBot(s, id));
 
-    const attempted = curr.triviaAttemptedCount ?? 0;
-    const q = TRIVIA_QUESTIONS[attempted % TRIVIA_QUESTIONS.length];
-    sound.click();
-    setActiveTrivia(q);
-    setTriviaOpen(true);
-  }, []);
+  // La tirada espera a la animación. Si se sale antes, no se pierde nada: aún no se ha tirado.
+  useEffect(() => {
+    if (!rolling) return;
+    const t = setTimeout(() => {
+      setRolling(false);
+      update((s) => executeCombatRound(s));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [rolling, update]);
 
-  const handleTriviaComplete = useCallback(
-    (correct: boolean) => {
-      setGame((prev) => {
-        if (!prev) return prev;
-        const player = prev.players[prev.currentPlayerIndex];
-        if (!player) return prev;
-        const usedKey = `${prev.turnNumber}-${player.id}`;
-        const prevKeys = prev.triviaUsedKeys ?? [];
-        if (prevKeys.includes(usedKey)) return prev;
-
-        const nextReinforce = prev.reinforcementsLeft + (correct ? 1 : 0);
-        const logEntry = {
-          id: prev.nextLogId,
-          turn: prev.turnNumber,
-          color: correct ? '#34d399' : '#fbbf24',
-          message: correct
-            ? `${player.name} superó el Reto SOC (+1 bot extra).`
-            : `${player.name} completó el Reto SOC.`,
-          kind: 'info' as const,
-        };
-        if (correct) {
-          sound.cardTrade();
-          showToast('¡Correcto! +1 bot de refuerzo añadido.');
-        }
-        return {
-          ...prev,
-          reinforcementsLeft: nextReinforce,
-          triviaUsedKeys: [...prevKeys, usedKey],
-          triviaAttemptedCount: (prev.triviaAttemptedCount ?? 0) + 1,
-          triviaCorrectCount: (prev.triviaCorrectCount ?? 0) + (correct ? 1 : 0),
-          logs: [...prev.logs.slice(-79), logEntry],
-          nextLogId: prev.nextLogId + 1,
-        };
-      });
-    },
-    [showToast]
-  );
-
-  // ================= COMBAT ACTIONS =================
-  const handleSelectDice = useCallback((count: number) => {
-    sound.click();
-    setGame((prev) =>
-      prev && prev.combat ? { ...prev, combat: { ...prev.combat, attackerDiceCount: count } } : prev
+  // Turno de la CPU: una acción cada vez, y en pausa mientras haya una ventana abierta
+  const aiReady = playing && !finished && Boolean(player?.isAI) && !modal && !event;
+  useEffect(() => {
+    if (!aiReady || !game) return;
+    const attacking = game.phase === 'attack';
+    const t = setTimeout(
+      () => {
+        const res = aiStep(stateRef.current!);
+        setLine(res.line ?? null);
+        if (res.pulse) setPulse(res.pulse);
+        update(() => res.state);
+      },
+      game.phase === 'setup_deploy' ? 60 : fastAi ? 90 : attacking ? 650 : 320
     );
-  }, []);
-
-  const handleRollDice = useCallback(() => {
-    const snap = gameRef.current;
-    if (!snap || !snap.combat || snap.combat.isRolling || snap.combat.conquered) return;
-    sound.diceRoll();
-    setGame((prev) =>
-      prev && prev.combat ? { ...prev, combat: { ...prev.combat, isRolling: true } } : prev
-    );
-
-    window.setTimeout(() => {
-      setGame((prev) => {
-        if (!prev || !prev.combat) return prev;
-        const next = executeCombatRound(prev, prev.combat.attackerDiceCount);
-        const roll = next.combat?.lastRoll;
-        if (next.combat?.capturedContinent) {
-          sound.continentCapture();
-        } else if (next.combat?.conquered) {
-          sound.conquest();
-        } else if (roll && roll.defenderLosses > 0) {
-          sound.breachHit();
-        } else {
-          sound.defenseBlock();
-        }
-        return next;
-      });
-    }, 260);
-  }, []);
-
-  const handleBlitz = useCallback(() => {
-    const snap = gameRef.current;
-    if (!snap || !snap.combat || snap.combat.isRolling || snap.combat.conquered) return;
-    sound.diceRoll();
-    setGame((prev) => {
-      if (!prev || !prev.combat) return prev;
-      const next = executeBlitzCombat(prev);
-      if (next.combat?.capturedContinent) {
-        sound.continentCapture();
-      } else if (next.combat?.conquered) {
-        sound.conquest();
-      } else {
-        sound.defenseBlock();
-      }
-      return next;
-    });
-  }, []);
-
-  const handleConfirmConquestMove = useCallback(
-    (amount: number) => {
-      sound.fortify();
-      const targetId = gameRef.current?.combat?.toId ?? null;
-      setGame((prev) => (prev ? confirmConquestMove(prev, amount) : prev));
-      if (targetId) triggerPulse(targetId);
-    },
-    [triggerPulse]
-  );
-
-  const handleCloseCombat = useCallback(() => {
-    sound.click();
-    setGame((prev) => (prev ? closeCombatModal(prev) : prev));
-  }, []);
-
-  // ================= CARDS, PHASE & FORTIFY =================
-  const handleTradeCards = useCallback(
-    (cardIds: string[]) => {
-      setGame((prev) => {
-        if (!prev) return prev;
-        const player = prev.players[prev.currentPlayerIndex];
-        const res = tradeCardSet(prev, player.id, cardIds);
-        if (!res.ok) {
-          showToast(res.error || 'Set inválido');
-          return prev;
-        }
-        sound.cardTrade();
-        showToast(
-          `Canje exitoso: +${res.bonus} bots${
-            res.territoryBonusIds.length > 0 ? ` y +2 extra en nodos propios` : ''
-          }.`
-        );
-        return res.state;
-      });
-    },
-    [showToast]
-  );
-
-  const handleNextPhase = useCallback(() => {
-    sound.click();
-    setGame((prev) => {
-      if (!prev) return prev;
-      const wasAttack = prev.phase === 'attack' && prev.conqueredThisTurn;
-      const next = advancePhase(prev);
-      if (wasAttack) {
-        sound.cardTrade();
-        showToast('¡Recibiste 1 Carta de Red!');
-      }
-      return next;
-    });
-  }, [showToast]);
-
-  const handleConfirmFortify = useCallback(
-    (amount: number) => {
-      if (!fortifyPair) return;
-      sound.fortify();
-      triggerPulse(fortifyPair.toId);
-      setGame((prev) =>
-        prev ? executeFortify(prev, fortifyPair.fromId, fortifyPair.toId, amount) : prev
-      );
-      setFortifyPair(null);
-    },
-    [fortifyPair, triggerPulse]
-  );
-
-  // ================= AI TURN RUNNER =================
+    return () => clearTimeout(t);
+  }, [aiReady, game, fastAi, update]);
   useEffect(() => {
-    if (!game || screen !== 'playing' || game.screen !== 'playing') return;
-    const player = game.players[game.currentPlayerIndex];
-    if (!player || !player.isAI || game.combat) {
-      setAiBusy(false);
-      return;
-    }
+    if (!player?.isAI) setLine(null);
+  }, [player]);
 
-    setAiBusy(true);
-    let cancelled = false;
-    const delay = game.phase === 'setup_deploy' ? 95 : 240;
-
-    const timer = window.setTimeout(() => {
-      if (cancelled) return;
-      const curr = gameRef.current;
-      if (!curr || curr.screen !== 'playing') return;
-      const p = curr.players[curr.currentPlayerIndex];
-      if (!p.isAI) return;
-
-      // 1. Manual setup deploy
-      if (curr.phase === 'setup_deploy') {
-        const target = aiChooseDeployTerritory(curr, p.id);
-        if (target) {
-          triggerPulse(target);
-          setGame(deployBots(curr, target, 1));
-        }
-        return;
-      }
-
-      // 2. Reinforce phase (auto-trade cards if >=5 or strategic set)
-      if (curr.phase === 'reinforce') {
-        if (p.cards.length >= 5 || (p.cards.length >= 3 && Math.random() < 0.65)) {
-          const combo = aiChooseCardSet(curr, p.id);
-          if (combo) {
-            const res = tradeCardSet(curr, p.id, combo);
-            if (res.ok) {
-              sound.cardTrade();
-              setGame(res.state);
-              return;
-            }
-          }
-        }
-        if (curr.reinforcementsLeft > 0) {
-          const target = aiChooseDeployTerritory(curr, p.id);
-          if (target) {
-            const amount = curr.reinforcementsLeft >= 6 ? 3 : curr.reinforcementsLeft >= 3 ? 2 : 1;
-            triggerPulse(target);
-            setGame(deployBots(curr, target, amount));
-            return;
-          }
-        }
-        setGame(advancePhase(curr));
-        return;
-      }
-
-      // 3. Attack phase
-      if (curr.phase === 'attack') {
-        if (curr.mustTradeMidTurn && p.cards.length >= 5) {
-          const combo = aiChooseCardSet(curr, p.id);
-          if (combo) {
-            const res = tradeCardSet(curr, p.id, combo);
-            if (res.ok) {
-              setGame(res.state);
-              return;
-            }
-          }
-        }
-        const plan = aiChooseAttack(curr, p.id);
-        if (plan) {
-          setAiLine({ from: plan.fromId, to: plan.toId });
-          let next = startCombat(curr, plan.fromId, plan.toId);
-          next = executeBlitzCombat(next);
-          if (next.combat?.conquered) {
-            if (next.combat.capturedContinent) {
-              sound.continentCapture();
-              showToast(`${p.name} capturó ${CONTINENTS[next.combat.capturedContinent].name}!`);
-            } else {
-              sound.conquest();
-            }
-            // Keep 1 bot on interior origin, advance max bots to frontier
-            const moveAmount = next.combat.maxMoveBots;
-            next = confirmConquestMove(next, moveAmount);
-            triggerPulse(plan.toId);
-          } else {
-            sound.defenseBlock();
-            next = closeCombatModal(next);
-          }
-          setGame(next);
-          window.setTimeout(() => setAiLine(null), 320);
-          return;
-        }
-        setAiLine(null);
-        setGame(advancePhase(curr));
-        return;
-      }
-
-      // 4. Fortify phase
-      if (curr.phase === 'fortify') {
-        if (!curr.fortifyUsed) {
-          const fort = aiChooseFortify(curr, p.id);
-          if (fort) {
-            setAiLine({ from: fort.fromId, to: fort.toId });
-            sound.fortify();
-            triggerPulse(fort.toId);
-            const next = executeFortify(curr, fort.fromId, fort.toId, fort.amount);
-            setGame(advancePhase(next));
-            window.setTimeout(() => setAiLine(null), 320);
-            return;
-          }
-        }
-        setAiLine(null);
-        setGame(advancePhase(curr));
-      }
-    }, delay);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.key.toLowerCase() === 'm') return setMuted(sound.toggleMute());
+      if (e.key !== 'Escape') return;
+      const g = stateRef.current;
+      if (modal) setModal(null);
+      else if (screen === 'setup') setScreen('title');
+      else if (screen !== 'playing' || !g) return;
+      else if (move) setMove(null);
+      else if (g.activeEventId) update((s) => ({ ...s, activeEventId: null }));
+      else if (g.quiz) update((s) => ({ ...s, quiz: null }));
+      else if (g.combat && !g.combat.conquered && !rolling) update(closeCombatModal);
+      else if (g.selectedFrom) update((s) => ({ ...s, selectedFrom: null }));
     };
-  }, [game, screen, showToast, triggerPulse]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [modal, screen, move, rolling, update]);
 
-  const activePlayer = game ? game.players[game.currentPlayerIndex] : null;
-  const triviaTurnKey = game && activePlayer ? `${game.turnNumber}-${activePlayer.id}` : '';
-  const canTakeTrivia = Boolean(
-    game &&
-      screen === 'playing' &&
-      activePlayer &&
-      !activePlayer.isAI &&
-      game.educationalMode !== false &&
-      game.phase === 'reinforce' &&
-      !(game.triviaUsedKeys ?? []).includes(triviaTurnKey)
-  );
-  const activeEvent =
-    game && game.activeEventId
-      ? CYBER_EVENTS.find((ev) => ev.id === game.activeEventId) ?? null
-      : null;
+  const shared = humans.length > 1;
+  // Una sola ventana a la vez, por orden de importancia
+  const dialog = !playing || !game ? null : finished ? (
+    <VictoryModal game={game} onNewGame={() => { exit(); setScreen('setup'); }} onExit={exit} />
+  ) : modal === 'glossary' ? (
+    <GlossaryModal onClose={() => setModal(null)} />
+  ) : event ? (
+    <EventModal event={event} game={game} onClose={() => update((s) => ({ ...s, activeEventId: null }))} />
+  ) : game.combat && player && !player.isAI ? (
+    <CombatModal
+      game={game}
+      rolling={rolling}
+      onDice={(n) => update((s) => (s.combat ? { ...s, combat: { ...s.combat, attackerDiceCount: n } } : s))}
+      onRoll={() => { sound.diceRoll(); setRolling(true); }}
+      onBlitz={() => update((s) => executeBlitzCombat(s))}
+      onAdvance={(n) => update((s) => confirmConquestMove(s, n))}
+      onClose={() => update(closeCombatModal)}
+    />
+  ) : game.quiz ? (
+    <QuizModal game={game} onAnswer={(o) => update((s) => answerQuiz(s, o))} onClose={() => update((s) => ({ ...s, quiz: null }))} />
+  ) : modal === 'cards' && viewer ? (
+    <CardsModal
+      key={viewer.id}
+      game={game}
+      viewer={viewer}
+      shared={shared}
+      onTrade={(ids) => {
+        const res = tradeCardSet(stateRef.current!, viewer.id, ids);
+        if (!res.ok) return setToast(res.error ?? '');
+        update(() => res.state);
+        setToast(`Canje hecho: +${res.bonus} bots por colocar.`);
+        if (!mustTradeCards(res.state)) setModal(null);
+      }}
+      onClose={() => setModal(null)}
+    />
+  ) : modal === 'mission' && viewer ? (
+    <MissionModal key={viewer.id} game={game} viewer={viewer} shared={shared} onClose={() => setModal(null)} />
+  ) : move ? (
+    <FortifyModal
+      game={game}
+      fromId={move.from}
+      toId={move.to}
+      onConfirm={(n) => { setPulse(move.to); update((s) => executeFortify(s, move.from, move.to, n)); setMove(null); }}
+      onCancel={() => setMove(null)}
+    />
+  ) : null;
 
-  const savedSummary = savedGame
-    ? `Guardado: Turno ${savedGame.turnNumber} · ${savedGame.players.length} facciones · ${
-        savedGame.gameMode === 'missions' ? 'Misiones Secretas' : 'Dominación Global'
-      }`
-    : undefined;
+  const saved = game && !finished ? `Guardada: ronda ${game.turnNumber}, ${game.players.length} facciones, ${game.gameMode === 'missions' ? 'misiones secretas' : 'red completa'}.` : null;
 
   return (
-    <div className="w-screen h-screen flex flex-col lg:flex-row bg-[#070d17] text-slate-100 overflow-hidden relative">
-      {/* Main Interactive World Map */}
-      <main
-        className={`min-h-0 min-w-0 relative ${
-          screen === 'playing' || screen === 'gameover'
-            ? 'h-[42vh] shrink-0 lg:h-auto lg:flex-1'
-            : 'flex-1'
-        }`}
-      >
-        <WorldMap
-          game={game}
-          interactive={screen === 'playing'}
-          highlightedContinent={highlightedContinent}
-          pulseTerritoryId={pulseTerritoryId}
-          onTerritoryClick={handleTerritoryClick}
-          onTerritoryRightClick={handleTerritoryRightClick}
-          activeLineFrom={aiLine?.from ?? null}
-          activeLineTo={aiLine?.to ?? null}
-        />
-
-        {/* Transient Toast Notification */}
-        {toast && screen === 'playing' && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-4 py-2 rounded-lg bg-[#0c1626]/95 border border-sky-400/50 text-xs font-medium text-sky-100 shadow-xl whitespace-nowrap max-w-[90%] truncate"
-          >
-            {toast}
-          </div>
+    <>
+      <div className="h-dvh flex flex-col landscape:flex-row overflow-hidden" inert={!playing || dialog !== null}>
+        <div className={`relative min-w-0 min-h-0 ${playing ? 'h-[46dvh] shrink-0 landscape:h-auto landscape:shrink landscape:flex-1' : 'flex-1'}`}>
+          <WorldMap game={playing ? game : null} interactive={playing} highlightedRegion={region} pulseId={pulse} line={line} onNodeClick={clickNode} onNodeRemove={removeBot} onNodeInfo={setInfoId} />
+          {playing && line && player?.isAI && (
+            <p className="absolute top-2 left-1/2 -translate-x-1/2 pointer-events-none px-3 py-1 rounded-lg bg-[#0c1626] border border-slate-600 text-xs whitespace-nowrap">
+              {TERRITORIES[line.from].name} → {TERRITORIES[line.to].name}
+            </p>
+          )}
+        </div>
+        {playing && game && (
+          <GameHud
+            game={game}
+            muted={muted}
+            fastAi={fastAi}
+            deployStep={deployStep}
+            infoId={infoId}
+            viewer={viewer}
+            onDeployStep={setDeployStep}
+            onUndo={() => update(undoLastDeploy)}
+            onRemoveBot={removeBot}
+            onToggleMute={() => setMuted(sound.toggleMute())}
+            onToggleSpeed={() => setFastAi((v) => !v)}
+            onNextPhase={() => update((s) => advancePhase(s))}
+            onCards={() => setModal('cards')}
+            onMission={() => setModal('mission')}
+            onGlossary={() => setModal('glossary')}
+            onQuiz={() => update((s) => openQuiz(s))}
+            onExit={exit}
+            onHoverRegion={setRegion}
+          />
         )}
+      </div>
 
-        {/* Active Player Prompt Banner on Map for Mobile/Clarity */}
-        {screen === 'playing' && game && aiLine && (
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3.5 py-1.5 rounded-lg bg-[#0c1626]/95 border border-slate-700 text-xs text-slate-200 whitespace-nowrap">
-            {TERRITORIES[aiLine.from].shortName} → {TERRITORIES[aiLine.to].shortName}
-          </div>
-        )}
-      </main>
-
-      {/* Right-Hand / Bottom Tactical HUD during Active Play */}
-      {game && (screen === 'playing' || screen === 'gameover') && (
-        <GameHud
-          game={game}
-          muted={muted}
-          aiBusy={aiBusy}
-          deployStep={deployStep}
-          canUndoDeploy={(game.deployHistory?.length ?? 0) > 0}
-          canTakeTrivia={canTakeTrivia}
-          onChangeDeployStep={(step) => {
-            sound.click();
-            setDeployStep(step);
-          }}
-          onUndoDeploy={handleUndoDeploy}
-          onToggleColorblind={handleToggleColorblind}
-          onToggleMute={() => setMuted(sound.toggleMute())}
-          onNextPhase={handleNextPhase}
-          onOpenCards={() => {
-            sound.click();
-            setShowCards(true);
-          }}
-          onOpenMission={() => {
-            sound.click();
-            setShowMission(true);
-          }}
-          onOpenGlossary={() => {
-            sound.click();
-            setShowGlossary(true);
-          }}
-          onOpenTrivia={handleOpenTrivia}
-          onBackToTitle={handleBackToTitle}
-          onHoverContinent={setHighlightedContinent}
-        />
-      )}
-
-      {/* Title Screen Overlay */}
-      {screen === 'title' && (
-        <TitleOverlay
-          hasSavedGame={Boolean(savedGame && savedGame.screen === 'playing')}
-          savedSummary={savedSummary}
-          onNewGame={() => {
-            sound.click();
-            setScreen('setup');
-          }}
-          onContinue={handleContinueSaved}
-        />
-      )}
-
-      {/* Game Setup Modal */}
-      {screen === 'setup' && (
-        <SetupModal onStart={handleStartGame} onCancel={() => setScreen('title')} />
-      )}
-
-      {/* Combat Modal */}
-      {screen === 'playing' && game?.combat && (
-        <CombatModal
-          game={game}
-          onSelectDice={handleSelectDice}
-          onRoll={handleRollDice}
-          onBlitz={handleBlitz}
-          onConfirmMove={handleConfirmConquestMove}
-          onClose={handleCloseCombat}
-        />
-      )}
-
-      {/* Cards Modal */}
-      {screen === 'playing' && game && showCards && (
-        <CardsModal
-          game={game}
-          onTrade={handleTradeCards}
-          onClose={() => setShowCards(false)}
-        />
-      )}
-
-      {/* Secret Mission Modal */}
-      {screen === 'playing' && game && showMission && (
-        <MissionModal game={game} onClose={() => setShowMission(false)} />
-      )}
-
-      {/* Fortify Transfer Modal */}
-      {screen === 'playing' && game && fortifyPair && (
-        <FortifyModal
-          game={game}
-          fromId={fortifyPair.fromId}
-          toId={fortifyPair.toId}
-          onConfirm={handleConfirmFortify}
-          onCancel={() => setFortifyPair(null)}
-        />
-      )}
-
-      {/* SOC Glossary / Academy Modal */}
-      {showGlossary && <GlossaryModal onClose={() => setShowGlossary(false)} />}
-
-      {/* SOC Trivia Challenge Modal */}
-      {screen === 'playing' && triviaOpen && activeTrivia && (
-        <TriviaModal
-          question={activeTrivia}
-          onComplete={handleTriviaComplete}
-          onClose={() => setTriviaOpen(false)}
-        />
-      )}
-
-      {/* Global Cyber Event Modal */}
-      {screen === 'playing' && activeEvent && (
-        <EventModal
-          event={activeEvent}
-          onClose={() => setGame((prev) => (prev ? { ...prev, activeEventId: null } : prev))}
-        />
-      )}
-
-      {/* Victory Modal */}
-      {screen === 'gameover' && game && (
-        <VictoryModal
-          game={game}
-          onNewGame={() => {
-            sound.click();
-            setScreen('setup');
-          }}
-          onBackToTitle={handleBackToTitle}
-        />
-      )}
-    </div>
+      {screen === 'title' && <TitleOverlay savedSummary={saved} onNewGame={() => setScreen('setup')} onContinue={() => { resetUi(); setScreen('playing'); }} />}
+      {screen === 'setup' && <SetupModal hasSave={saved !== null} onStart={start} onCancel={() => setScreen('title')} />}
+      {dialog}
+      <div role="status" className="fixed z-[60] top-3 inset-x-3 flex justify-center pointer-events-none">
+        {toast && playing && <span className="px-4 py-2 rounded-lg bg-[#0c1626] border border-sky-400 text-sm shadow-xl">{toast}</span>}
+      </div>
+    </>
   );
 }

@@ -1,482 +1,260 @@
-import React, { useState } from 'react';
-import {
-  BookOpen,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  CreditCard,
-  Eye,
-  GraduationCap,
-  Home,
-  Layers,
-  Target,
-  Undo2,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
-import { CONTINENT_LIST } from '../game/mapData';
-import {
-  calculateReinforcements,
-  countPlayerBots,
-  countPlayerTerritories,
-  getCardTradeBonus,
-} from '../game/rules';
-import { ContinentId, GameState, TurnPhase } from '../game/types';
+import React from 'react';
+import { BookOpen, ChevronRight, CreditCard, GraduationCap, Home, Target, Undo2, Volume2, VolumeX } from 'lucide-react';
+import { LINK_BY_ID, LINKS, REGION_LIST, REGIONS, TERRITORIES } from '../game/mapData';
+import { calculateReinforcements, canTakeQuiz, countPlayerBots, countPlayerTerritories, getCardTradeBonus, mustTradeCards } from '../game/rules';
+import type { GameState, PlayerState, RegionId, TerritoryId } from '../game/types';
+import { FactionBadge } from './FactionShape';
 
 export type DeployStep = 1 | 5 | 'max';
 
 interface GameHudProps {
   game: GameState;
   muted: boolean;
-  aiBusy: boolean;
+  fastAi: boolean;
   deployStep: DeployStep;
-  canUndoDeploy: boolean;
-  canTakeTrivia: boolean;
-  onChangeDeployStep: (step: DeployStep) => void;
-  onUndoDeploy: () => void;
-  onToggleColorblind: () => void;
+  infoId: TerritoryId | null;
+  /** Persona cuyas cartas y misión se pueden mirar ahora, o null */
+  viewer: PlayerState | null;
+  onDeployStep: (step: DeployStep) => void;
+  onUndo: () => void;
+  onRemoveBot: (id: TerritoryId) => void;
   onToggleMute: () => void;
+  onToggleSpeed: () => void;
   onNextPhase: () => void;
-  onOpenCards: () => void;
-  onOpenMission: () => void;
-  onOpenGlossary: () => void;
-  onOpenTrivia: () => void;
-  onBackToTitle: () => void;
-  onHoverContinent: (cid: ContinentId | null) => void;
+  onCards: () => void;
+  onMission: () => void;
+  onGlossary: () => void;
+  onQuiz: () => void;
+  onExit: () => void;
+  onHoverRegion: (id: RegionId | null) => void;
 }
 
-const PHASE_STEPS: { id: TurnPhase; num: string; label: string }[] = [
-  { id: 'reinforce', num: '1', label: 'Despliegue' },
-  { id: 'attack', num: '2', label: 'Ataque' },
-  { id: 'fortify', num: '3', label: 'Fortificación' },
-];
+const PHASES = [
+  ['reinforce', '1. Despliegue'],
+  ['attack', '2. Ataque'],
+  ['fortify', '3. Traslado'],
+] as const;
 
-export const GameHud: React.FC<GameHudProps> = ({
-  game,
-  muted,
-  aiBusy,
-  deployStep,
-  canUndoDeploy,
-  canTakeTrivia,
-  onChangeDeployStep,
-  onUndoDeploy,
-  onToggleColorblind,
-  onToggleMute,
-  onNextPhase,
-  onOpenCards,
-  onOpenMission,
-  onOpenGlossary,
-  onOpenTrivia,
-  onBackToTitle,
-  onHoverContinent,
-}) => {
-  const [showBonuses, setShowBonuses] = useState<boolean>(false);
-  const currentPlayer = game.players[game.currentPlayerIndex];
-  const reinfBreakdown = calculateReinforcements(game.territories, currentPlayer.id);
-  const nextTradeBonus = getCardTradeBonus(game.cardSetsTraded);
+const iconBtn = 'w-9 h-9 inline-flex items-center justify-center rounded-md text-slate-300 hover:text-white hover:bg-slate-800';
+const sideBtn = 'inline-flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg text-xs font-semibold border bg-[#08101c] border-slate-700 text-slate-200 hover:border-slate-500 disabled:opacity-40';
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-  const mustTradeNow =
-    !currentPlayer.isAI &&
-    ((game.phase === 'reinforce' && currentPlayer.cards.length >= 5) ||
-      (game.mustTradeMidTurn && currentPlayer.cards.length >= 5));
+function hint(game: GameState, base: number, regions: number): string {
+  if (mustTradeCards(game)) return 'Tienes 5 cartas o más: abre «Cartas» y canjea tres para seguir.';
+  if (game.phase === 'setup_deploy') return 'Toca uno de tus nodos para colocar un bot. Os turnáis hasta terminar.';
+  if (game.phase === 'reinforce')
+    return game.reinforcementsLeft > 0
+      ? `Toca tus nodos para repartir los bots (${base} por nodos${regions ? ` y ${regions} por regiones` : ''}).`
+      : 'Todo colocado. Puedes deshacer o pasar al ataque.';
+  if (game.phase === 'attack') {
+    if (game.reinforcementsLeft > 0) return 'Coloca los bots del canje antes de seguir atacando.';
+    return game.selectedFrom ? 'Toca un nodo enemigo marcado en ámbar.' : 'Elige un nodo tuyo con 2 bots o más y luego a quién atacar.';
+  }
+  return game.fortifyUsed ? 'Traslado hecho. Termina el turno.' : 'Opcional: mueve bots una vez entre dos nodos tuyos que estén conectados.';
+}
 
-  const nextPhaseDisabled =
-    currentPlayer.isAI ||
-    aiBusy ||
-    Boolean(game.combat) ||
-    game.phase === 'setup_deploy' ||
-    mustTradeNow ||
-    (game.phase === 'reinforce' && game.reinforcementsLeft > 0);
-
-  const nextPhaseLabel =
-    game.phase === 'setup_deploy'
-      ? `Coloca ${game.setupPool[currentPlayer.id] ?? 0} bots`
-      : game.phase === 'reinforce'
-      ? mustTradeNow
-        ? 'Canje obligatorio'
-        : game.reinforcementsLeft > 0
-        ? `Despliega ${game.reinforcementsLeft} ${game.reinforcementsLeft === 1 ? 'bot' : 'bots'}`
-        : 'Ir a Ataque'
-      : game.phase === 'attack'
-      ? mustTradeNow
-        ? 'Canje obligatorio'
-        : game.conqueredThisTurn
-        ? 'Robar carta y Fortificar'
-        : 'Ir a Fortificación'
-      : 'Finalizar Turno';
+export const GameHud: React.FC<GameHudProps> = (p) => {
+  const { game, viewer, infoId } = p;
+  const player = game.players[game.currentPlayerIndex];
+  const human = !player.isAI;
+  const reinf = calculateReinforcements(game.territories, player.id);
+  const mustTrade = human && mustTradeCards(game);
+  const placing = game.phase === 'setup_deploy' ? (game.setupPool[player.id] ?? 0) : game.reinforcementsLeft;
+  const blocked = !mustTrade && (!human || Boolean(game.combat) || game.phase === 'setup_deploy' || placing > 0);
+  const nextLabel = !human
+    ? 'Juega la CPU…'
+    : mustTrade
+      ? 'Canjea cartas para seguir'
+      : placing > 0
+        ? `Coloca ${plural(placing, 'bot', 'bots')}`
+        : game.phase === 'reinforce'
+          ? 'Pasar al ataque'
+          : game.phase === 'attack'
+            ? game.conqueredThisTurn
+              ? 'Coger carta y pasar al traslado'
+              : 'Pasar al traslado'
+            : 'Terminar turno';
+  const cut = game.cutLink ? LINK_BY_ID.get(game.cutLink) : null;
+  const info = infoId ? TERRITORIES[infoId] : null;
+  const infoOwner = info ? game.players.find((x) => x.id === game.territories[info.id].ownerId) : null;
+  const canRemove = Boolean(info && human && (game.phase === 'reinforce' || game.phase === 'attack') && game.deployHistory.some((h) => h.territoryId === info.id));
 
   return (
-    <aside
-      className="w-full lg:w-[320px] xl:w-[344px] flex-1 lg:flex-none shrink-0 bg-[#0b1322] border-t lg:border-t-0 lg:border-l border-slate-800 flex flex-col min-h-0 lg:max-h-full overflow-hidden"
-      aria-label="Panel táctico de control"
-    >
-      {/* Top Compact Bar */}
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-800 bg-[#08101c] shrink-0">
+    <aside className="flex-1 landscape:flex-none w-full landscape:w-[300px] xl:landscape:w-[348px] min-h-0 bg-[#0b1322] border-t landscape:border-t-0 landscape:border-l border-slate-800 flex flex-col" aria-label="Panel de juego">
+      <div className="flex items-center justify-between pl-3 pr-1.5 py-1 border-b border-slate-800 bg-[#08101c] shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-display text-lg font-extrabold tracking-wide text-slate-100 whitespace-nowrap">
-            BOTNET WARS
-          </span>
-          <span className="text-slate-600" aria-hidden="true">·</span>
-          <span className="font-mono text-xs text-sky-300 tabular-nums whitespace-nowrap">
-            T{game.turnNumber}
-          </span>
+          <img src="./logo.png" alt="" className="w-6 h-6" />
+          <span className="font-display text-lg font-bold">GhostNodos</span>
+          <span className="text-xs text-sky-300 whitespace-nowrap">Ronda {game.turnNumber}</span>
         </div>
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onOpenGlossary();
-            }}
-            aria-label="Abrir Academia SOC y Glosario"
-            title="Academia SOC (Glosario)"
-            className="w-8 h-8 inline-flex items-center justify-center rounded-md text-sky-300 hover:text-white hover:bg-slate-800 transition-colors"
-          >
+        <div className="flex shrink-0">
+          <button type="button" onClick={p.onGlossary} aria-label="Glosario" title="Glosario" className={iconBtn}>
             <BookOpen className="w-4 h-4" />
           </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleColorblind();
-            }}
-            aria-label={game.colorblindMode ? 'Desactivar patrones accesibles' : 'Activar patrones accesibles'}
-            title="Patrones para daltonismo"
-            className={`w-8 h-8 inline-flex items-center justify-center rounded-md transition-colors ${
-              game.colorblindMode
-                ? 'bg-sky-500/25 text-sky-200'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800'
-            }`}
-          >
-            <Eye className="w-4 h-4" />
+          <button type="button" onClick={p.onToggleMute} aria-label={p.muted ? 'Activar sonido' : 'Silenciar'} title={p.muted ? 'Activar sonido' : 'Silenciar'} className={iconBtn}>
+            {p.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
           </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleMute();
-            }}
-            aria-label={muted ? 'Activar sonido' : 'Silenciar sonido'}
-            title={muted ? 'Activar sonido' : 'Silenciar sonido'}
-            className="w-8 h-8 inline-flex items-center justify-center rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
-          >
-            {muted ? <VolumeX className="w-4 h-4 text-slate-500" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={onBackToTitle}
-            aria-label="Volver al inicio"
-            title="Menú principal"
-            className="w-8 h-8 inline-flex items-center justify-center rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
-          >
+          <button type="button" onClick={p.onExit} aria-label="Volver al inicio" title="Volver al inicio (la partida queda guardada)" className={iconBtn}>
             <Home className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* Scrollable HUD Body */}
-      <div className="flex-1 overflow-y-auto war-scroll divide-y divide-slate-800/80">
-        {/* Active Turn & Phase */}
-        <div className="p-3.5 space-y-2.5">
+      <div className="flex-1 overflow-y-auto war-scroll divide-y divide-slate-800">
+        <section className="p-3 space-y-2.5" aria-label="Turno">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span
-                className="w-3.5 h-8 rounded-sm shrink-0"
-                style={{ backgroundColor: currentPlayer.color }}
-                aria-hidden="true"
-              />
+            <div className="flex items-center gap-2 min-w-0">
+              <FactionBadge colorId={player.colorId} color={player.color} size={26} />
               <div className="min-w-0">
-                <div className="text-[11px] text-slate-400">
-                  {currentPlayer.isAI ? 'Turno CPU / IA' : 'Tu turno'}
-                </div>
-                <div
-                  className="font-display text-xl font-bold leading-tight truncate"
-                  style={{ color: currentPlayer.lightColor }}
-                >
-                  {currentPlayer.name}
+                <div className="text-xs text-slate-400">{human ? 'Turno de' : 'Turno de la CPU'}</div>
+                <div className="font-display text-xl font-bold leading-tight truncate" style={{ color: player.lightColor }} data-testid="turn">
+                  {player.name}
                 </div>
               </div>
             </div>
-            {(game.phase === 'reinforce' || game.phase === 'setup_deploy') && (
-              <div className="text-right shrink-0">
-                <div className="font-mono text-2xl font-bold text-white tabular-nums leading-none">
-                  +{game.phase === 'setup_deploy' ? game.setupPool[currentPlayer.id] ?? 0 : game.reinforcementsLeft}
-                </div>
-                <div className="text-[10px] text-slate-400">bots</div>
+            {placing > 0 && (
+              <div className="text-right shrink-0 leading-none">
+                <div className="font-mono text-2xl font-bold">+{placing}</div>
+                <div className="text-xs text-slate-400 mt-0.5">por colocar</div>
               </div>
             )}
           </div>
 
-          {/* 3-Phase Indicator */}
-          {game.phase === 'setup_deploy' ? (
-            <div className="px-3 py-2 rounded-lg bg-sky-950/50 border border-sky-700/60 text-xs text-sky-200 font-medium">
-              Despliegue inicial manual · Haz clic en tus nodos
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#08101c] border border-slate-800">
-              {PHASE_STEPS.map((st) => {
-                const active = game.phase === st.id;
-                return (
-                  <div
-                    key={st.id}
-                    className={`py-1.5 px-1 text-center rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap truncate ${
-                      active
-                        ? 'bg-sky-500/20 text-sky-200 border border-sky-400/50'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    {st.num}. {st.label}
-                  </div>
-                );
-              })}
-            </div>
+          {game.phase !== 'setup_deploy' && (
+            <ol className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#08101c] border border-slate-800">
+              {PHASES.map(([id, label]) => (
+                <li key={id} aria-current={game.phase === id ? 'step' : undefined} className={`py-1 text-center rounded-md text-xs font-semibold ${game.phase === id ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400'}`}>
+                  {label}
+                </li>
+              ))}
+            </ol>
           )}
 
-          {/* Deploy Increment & Undo Controls */}
-          {!currentPlayer.isAI && game.phase === 'reinforce' && (
+          {human && <p className="text-xs text-slate-300 leading-snug">{hint(game, reinf.base, reinf.regionBonus)}</p>}
+          {cut && (
+            <p className="text-xs text-red-200 leading-snug bg-red-950/50 border border-red-500/40 rounded-md px-2 py-1.5">
+              Enlace averiado esta ronda: {TERRITORIES[cut.from].name} – {TERRITORIES[cut.to].name}.
+            </p>
+          )}
+
+          {human && (game.phase === 'reinforce' || (game.phase === 'attack' && placing > 0)) && (
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1 p-0.5 rounded-md bg-[#08101c] border border-slate-800">
-                {([1, 5, 'max'] as DeployStep[]).map((st) => (
-                  <button
-                    key={String(st)}
-                    type="button"
-                    onClick={() => onChangeDeployStep(st)}
-                    className={`px-2 py-1 rounded text-[11px] font-mono font-bold transition-colors ${
-                      deployStep === st
-                        ? 'bg-sky-500/25 text-sky-200'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {st === 'max' ? 'Máx' : `+${st}`}
+              <div className="flex gap-1 p-0.5 rounded-md bg-[#08101c] border border-slate-800" role="group" aria-label="Bots por toque">
+                {([1, 5, 'max'] as DeployStep[]).map((s) => (
+                  <button key={s} type="button" aria-pressed={p.deployStep === s} onClick={() => p.onDeployStep(s)} className={`px-3 py-1.5 rounded text-xs font-bold ${p.deployStep === s ? 'bg-sky-500/25 text-sky-200' : 'text-slate-400 hover:text-slate-200'}`}>
+                    {s === 'max' ? 'Todos' : `+${s}`}
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                disabled={!canUndoDeploy}
-                onClick={onUndoDeploy}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-[#08101c] border border-slate-700/80 text-slate-200 hover:border-slate-500 disabled:opacity-35 transition-colors"
-              >
-                <Undo2 className="w-3 h-3" />
-                Deshacer
+              <button type="button" disabled={game.deployHistory.length === 0} onClick={p.onUndo} className="inline-flex items-center gap-1 px-2.5 py-2 rounded-md text-xs bg-[#08101c] border border-slate-700 hover:border-slate-500 disabled:opacity-35">
+                <Undo2 className="w-3 h-3" /> Deshacer
               </button>
             </div>
           )}
 
-          {/* Contextual Hint */}
-          {!currentPlayer.isAI && (
-            <div className="text-[11px] text-slate-400 leading-snug">
-              {game.phase === 'setup_deploy' && 'Haz clic en un nodo propio para asignar 1 bot inicial.'}
-              {game.phase === 'reinforce' &&
-                (mustTradeNow
-                  ? 'Tienes 5+ cartas. Abre "Mis Cartas" y canjea un set.'
-                  : game.reinforcementsLeft > 0
-                  ? `Base +${reinfBreakdown.base}${reinfBreakdown.continentBonus > 0 ? ` · Cont. +${reinfBreakdown.continentBonus}` : ''}. Clic der. retira 1 bot.`
-                  : 'Todos los refuerzos colocados. Avanza a Ataque.')}
-              {game.phase === 'attack' &&
-                (game.selectedFrom
-                  ? 'Pulsa un nodo enemigo resaltado en ámbar para atacar.'
-                  : 'Elige un nodo propio con ≥ 2 bots para iniciar intrusión.')}
-              {game.phase === 'fortify' &&
-                (game.fortifyUsed
-                  ? 'Rebalanceo realizado. Pulsa Finalizar Turno.'
-                  : 'Opcional: mueve bots entre nodos propios conectados (BFS).')}
-            </div>
-          )}
-
-          {/* Optional Educational SOC Trivia Button */}
-          {!currentPlayer.isAI && game.phase === 'reinforce' && canTakeTrivia && (
-            <button
-              type="button"
-              onClick={onOpenTrivia}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-semibold bg-emerald-950/55 border border-emerald-500/50 text-emerald-200 hover:bg-emerald-900/60 transition-colors"
-            >
-              <GraduationCap className="w-3.5 h-3.5" />
-              Reto SOC (+1 bot extra)
-            </button>
-          )}
-
-          {/* Primary Action Button */}
-          <button
-            type="button"
-            disabled={nextPhaseDisabled}
-            onClick={onNextPhase}
-            className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-lg text-sm font-bold transition-colors bg-sky-400 hover:bg-sky-300 text-slate-950 disabled:bg-slate-800 disabled:text-slate-500"
-          >
-            <span>{currentPlayer.isAI ? 'IA ejecutando turno...' : nextPhaseLabel}</span>
-            {!currentPlayer.isAI && !nextPhaseDisabled && <ChevronRight className="w-4 h-4" />}
+          <button type="button" disabled={blocked} onClick={mustTrade ? p.onCards : p.onNextPhase} className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg text-sm font-bold bg-sky-400 hover:bg-sky-300 text-slate-950 disabled:bg-slate-800 disabled:text-slate-400">
+            {nextLabel}
+            {!blocked && <ChevronRight className="w-4 h-4" />}
           </button>
 
-          {/* Cards & Mission Buttons */}
           <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={onOpenCards}
-              className={`inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
-                mustTradeNow
-                  ? 'bg-amber-950/70 border-amber-400 text-amber-200 hover:bg-amber-900/70'
-                  : 'bg-[#08101c] border-slate-700/80 text-slate-200 hover:border-slate-500'
-              }`}
-            >
-              <CreditCard className="w-3.5 h-3.5 shrink-0" />
-              <span>Mis Cartas ({currentPlayer.cards.length})</span>
+            <button type="button" onClick={p.onCards} disabled={!viewer} className={`${sideBtn} ${mustTrade ? '!border-amber-400 !text-amber-200' : ''}`}>
+              <CreditCard className="w-3.5 h-3.5" /> Cartas ({viewer?.cards.length ?? '–'})
             </button>
-            <button
-              type="button"
-              onClick={onOpenMission}
-              className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-semibold bg-[#08101c] border border-slate-700/80 text-slate-200 hover:border-slate-500 transition-colors whitespace-nowrap"
-            >
-              <Target className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-              <span>{game.gameMode === 'missions' ? 'Mi Misión' : 'Objetivo'}</span>
+            <button type="button" onClick={p.onMission} disabled={!viewer} className={sideBtn}>
+              <Target className="w-3.5 h-3.5 text-amber-400" /> {game.gameMode === 'missions' ? 'Misión' : 'Objetivo'}
             </button>
           </div>
-          <div className="text-[10px] text-slate-500 text-center tabular-nums">
-            Próximo canje: +{nextTradeBonus} bots · IA:{' '}
-            {game.aiDifficulty === 'basic'
-              ? 'Básica'
-              : game.aiDifficulty === 'apt'
-                ? 'APT'
-                : 'Táctica'}
-          </div>
-        </div>
-
-        {/* Collapsible Continent Bonus Table */}
-        <div className="px-3.5 py-2.5">
-          <button
-            type="button"
-            onClick={() => setShowBonuses((s) => !s)}
-            aria-expanded={showBonuses}
-            className="w-full flex items-center justify-between text-xs font-semibold text-slate-200 hover:text-white py-1"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-sky-400" />
-              Bonificaciones por Continente
-            </span>
-            {showBonuses ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
-          </button>
-
-          {showBonuses && (
-            <div className="mt-2 space-y-1">
-              {CONTINENT_LIST.map((cont) => {
-                const ownerCounts = new Map<string, number>();
-                for (const tid of cont.territories) {
-                  const oid = game.territories[tid].ownerId;
-                  ownerCounts.set(oid, (ownerCounts.get(oid) ?? 0) + 1);
-                }
-                const fullOwnerId =
-                  ownerCounts.size === 1
-                    ? cont.territories.map((t) => game.territories[t].ownerId)[0]
-                    : null;
-                const fullOwner = fullOwnerId
-                  ? game.players.find((p) => p.id === fullOwnerId)
-                  : null;
-
-                return (
-                  <div
-                    key={cont.id}
-                    onMouseEnter={() => onHoverContinent(cont.id)}
-                    onMouseLeave={() => onHoverContinent(null)}
-                    className="flex items-center justify-between px-2 py-1.5 rounded text-xs hover:bg-slate-800/70 transition-colors cursor-default tabular-nums"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-sm shrink-0"
-                        style={{ backgroundColor: cont.stroke }}
-                      />
-                      <span className="text-slate-200 truncate">{cont.name}</span>
-                      {fullOwner && (
-                        <span
-                          className="text-[10px] font-medium truncate"
-                          style={{ color: fullOwner.lightColor }}
-                        >
-                          ({fullOwner.name})
-                        </span>
-                      )}
-                    </div>
-                    <span className="font-mono font-bold text-emerald-300 shrink-0 ml-2">
-                      +{cont.bonus}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+          {canTakeQuiz(game) && (
+            <button type="button" onClick={p.onQuiz} className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg text-xs font-semibold bg-emerald-950/60 border border-emerald-500/50 text-emerald-200 hover:bg-emerald-900/60">
+              <GraduationCap className="w-4 h-4" /> Reto de ciberseguridad (+1 bot)
+            </button>
           )}
-        </div>
+          {!human && (
+            <button type="button" onClick={p.onToggleSpeed} className={`${sideBtn} w-full`}>
+              {p.fastAi ? 'CPU rápida: pasar a normal' : 'CPU normal: pasar a rápida'}
+            </button>
+          )}
+        </section>
 
-        {/* Scoreboard */}
-        <div className="p-3.5 space-y-2">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
-            <span>Facciones</span>
-            <span className="text-[11px] font-normal text-slate-500">Nodos / Bots</span>
-          </div>
-          <div className="space-y-1.5">
-            {game.players.map((p, idx) => {
-              const terrs = countPlayerTerritories(game.territories, p.id);
-              const bots = countPlayerBots(game.territories, p.id);
-              const isCurr = idx === game.currentPlayerIndex;
-              return (
-                <div
-                  key={p.id}
-                  className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs tabular-nums transition-colors ${
-                    p.eliminated
-                      ? 'opacity-40 bg-slate-900/40'
-                      : isCurr
-                      ? 'bg-slate-800/90 border border-slate-600/80'
-                      : 'bg-[#08101c]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-sm shrink-0"
-                      style={{ backgroundColor: p.color }}
-                    />
-                    <span
-                      className={`font-medium truncate ${
-                        p.eliminated ? 'line-through text-slate-500' : 'text-slate-100'
-                      }`}
-                    >
-                      {p.name}
-                    </span>
-                    <span className="text-[10px] text-slate-500 shrink-0">
-                      {p.isAI ? 'IA' : 'HUM'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 font-mono shrink-0">
-                    <span className="text-slate-300">{terrs}</span>
-                    <span className="text-slate-600">/</span>
-                    <span className="text-white font-bold">{bots}</span>
-                    <span className="text-[10px] text-amber-300 w-5 text-right" title="Cartas">
-                      {p.cards.length}c
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Compact Combat Log */}
-        <div className="p-3.5 space-y-2">
-          <div className="text-xs font-semibold text-slate-300">Registro de Combates</div>
-          <div className="space-y-1.5 max-h-36 overflow-y-auto war-scroll pr-1">
-            {game.logs.slice(0, 20).map((entry) => (
-              <div
-                key={entry.id}
-                className="text-[11px] leading-snug text-slate-300 flex items-start gap-2"
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full mt-1.5 shrink-0"
-                  style={{ backgroundColor: entry.color }}
-                  aria-hidden="true"
-                />
-                <span className="tabular-nums">
-                  <span className="font-mono text-slate-500 mr-1">T{entry.turn}</span>
-                  {entry.message}
-                </span>
+        <section className="p-3" aria-label="Ficha del nodo">
+          {info && infoOwner ? (
+            <div className="space-y-1.5 text-xs leading-snug" data-testid="node-info">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="font-display text-lg font-bold">{info.name}</h2>
+                <span className="text-slate-400">{REGIONS[info.region].name}</span>
               </div>
-            ))}
+              <p>
+                <span style={{ color: infoOwner.lightColor }} className="font-semibold">
+                  {infoOwner.name}
+                </span>
+                {' · '}
+                {plural(game.territories[info.id].bots, 'bot', 'bots')} · {info.role}
+              </p>
+              {canRemove && (
+                <button type="button" onClick={() => p.onRemoveBot(info.id)} className="px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 font-semibold">
+                  Quitar 1 bot recién colocado
+                </button>
+              )}
+              <p className="text-slate-300">{info.fact}</p>
+              <p className="text-emerald-300">Defensa: {info.tip}</p>
+              <p className="text-slate-400">
+                Enlaces:{' '}
+                {LINKS.filter((l) => l.from === info.id || l.to === info.id)
+                  .map((l) => `${TERRITORIES[l.from === info.id ? l.to : l.from].name} (${l.cable ?? 'por tierra'})`)
+                  .join(', ')}
+                .
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-400">Señala o toca un nodo para ver su ficha.</p>
+          )}
+        </section>
+
+        <section className="p-3 space-y-1" aria-label="Facciones">
+          <div className="flex justify-between text-xs text-slate-400 mb-1.5">
+            <span>Facciones</span>
+            <span>nodos · bots · cartas</span>
           </div>
-        </div>
+          {game.players.map((x, i) => (
+            <div key={x.id} className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs ${x.eliminated ? 'opacity-50' : i === game.currentPlayerIndex ? 'bg-slate-800' : 'bg-[#08101c]'}`}>
+              <span className="flex items-center gap-2 min-w-0">
+                <FactionBadge colorId={x.colorId} color={x.color} size={16} />
+                <span className={`truncate font-medium ${x.eliminated ? 'line-through' : ''}`}>{x.name}</span>
+                <span className="text-slate-400 shrink-0">{x.isAI ? 'CPU' : ''}</span>
+              </span>
+              <span className="font-mono shrink-0 whitespace-pre">
+                {String(countPlayerTerritories(game.territories, x.id)).padStart(2)} · {String(countPlayerBots(game.territories, x.id)).padStart(3)} · {x.cards.length}
+              </span>
+            </div>
+          ))}
+          <p className="text-xs text-slate-400 pt-1">El próximo canje de cartas vale {getCardTradeBonus(game.cardSetsTraded)} bots.</p>
+        </section>
+
+        <details className="p-3 text-xs">
+          <summary className="cursor-pointer font-semibold py-1">Bots extra por región completa</summary>
+          <ul className="mt-1">
+            {REGION_LIST.map((r) => (
+              <li key={r.id} onMouseEnter={() => p.onHoverRegion(r.id)} onMouseLeave={() => p.onHoverRegion(null)} className="flex justify-between px-1.5 py-1 rounded hover:bg-slate-800">
+                <span>
+                  <span style={{ color: r.color }}>■</span> {r.name} ({r.territories.length} nodos)
+                </span>
+                <span className="font-mono text-emerald-300">+{r.bonus}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+
+        <section className="p-3" aria-label="Registro">
+          <h2 className="text-xs text-slate-400 mb-1.5">Registro</h2>
+          <ul className="space-y-1">
+            {game.logs.slice(0, 20).map((e) => (
+              <li key={e.id} className="text-xs leading-snug text-slate-300 border-l-2 pl-2" style={{ borderColor: e.color }}>
+                {e.message}
+              </li>
+            ))}
+          </ul>
+        </section>
       </div>
     </aside>
   );

@@ -8,8 +8,8 @@ export interface BlitzOddsResult {
 }
 
 /**
- * Fast deterministic Monte Carlo estimator for official Risk Blitz odds.
- * Runs cleanly in < 2ms client-side for 1,200 trials.
+ * Estima por simulación el resultado de atacar hasta el final.
+ * Usa una semilla fija: con los mismos bots sale siempre el mismo número.
  */
 export function estimateBlitzOdds(
   attackerBots: number,
@@ -34,7 +34,7 @@ export function estimateBlitzOdds(
     };
   }
 
-  // Default fast pseudo-RNG so UI renders stable numbers for the same troop pair
+  // Generador con semilla propia de cada pareja de bots
   let seed = (attackerBots * 73856093) ^ (defenderBots * 19349663) ^ 0x5f3759df;
   const rand: RngFn =
     rng ??
