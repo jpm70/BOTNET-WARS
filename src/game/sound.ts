@@ -1,4 +1,4 @@
-const MUTE_KEY = 'botnet_wars_muted_v1';
+const MUTE_KEY = 'ghostnodos_muted_v1';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -104,7 +104,7 @@ class SoundEngine {
     this.playTone(659.25, 0.22, 'triangle', 0.08, 0.16);
   }
 
-  public continentCapture(): void {
+  public regionCapture(): void {
     const notes = [392, 493.88, 587.33, 783.99];
     notes.forEach((n, i) => this.playTone(n, 0.22, 'triangle', 0.085, i * 0.09));
   }

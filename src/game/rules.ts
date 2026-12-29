@@ -1,16 +1,18 @@
 import {
-  CONTINENTS,
-  CONTINENT_LIST,
+  REGIONS,
+  REGION_LIST,
   FACTION_COLORS,
   TERRITORIES,
   TERRITORY_IDS,
+  LINKS,
+  neighborsOf,
 } from './mapData';
 import {
   ActiveCombat,
   AIDifficulty,
   CardSymbol,
   CombatRollResult,
-  ContinentId,
+  RegionId,
   DeployMode,
   GameMode,
   GameState,
@@ -23,24 +25,21 @@ import {
   TerritoryState,
 } from './types';
 import { CYBER_EVENTS, CyberEventDef } from './education';
+import { QUESTIONS } from './quizData';
 
 export type RngFn = () => number;
 
-export function getInitialBotsPerPlayer(playerCount: number): number {
-  switch (playerCount) {
-    case 2:
-      return 40;
-    case 3:
-      return 35;
-    case 4:
-      return 30;
-    case 5:
-      return 25;
-    case 6:
-      return 20;
-    default:
-      return 30;
-  }
+const BY_PLAYERS = <T,>(rows: Record<number, T>, n: number): T => rows[Math.max(2, Math.min(6, n))];
+
+/** Bots iniciales de quien empieza. Cada puesto siguiente recibe uno más, para compensar que juega después. */
+export function getInitialBots(playerCount: number, seat = 0): number {
+  return BY_PLAYERS({ 2: 36, 3: 28, 4: 23, 5: 20, 6: 17 }, playerCount) + seat * SEAT_BONUS(playerCount);
+}
+const SEAT_BONUS = (n: number) => BY_PLAYERS({ 2: 7, 3: 2, 4: 1, 5: 1, 6: 1 }, n);
+
+/** Nodos que pide la misión de expansión según cuántos juegan */
+export function getNodeGoal(playerCount: number): number {
+  return BY_PLAYERS({ 2: 26, 3: 21, 4: 18, 5: 16, 6: 15 }, playerCount);
 }
 
 export function shuffle<T>(items: T[], rng: RngFn = Math.random): T[] {
@@ -57,24 +56,19 @@ export function createDeck(rng: RngFn = Math.random): NetworkCard[] {
   const cards: NetworkCard[] = TERRITORY_IDS.map((tid, idx) => ({
     id: `card_${tid}`,
     territoryId: tid,
-    territoryName: TERRITORIES[tid].shortName,
     symbol: symbols[idx % 3],
   }));
   // 2 Zero-Day Wildcards
   cards.push(
-    { id: 'card_wild_1', territoryId: null, territoryName: 'Zero-Day', symbol: 'wild' },
-    { id: 'card_wild_2', territoryId: null, territoryName: 'Zero-Day', symbol: 'wild' }
+    { id: 'card_wild_1', territoryId: null, symbol: 'wild' },
+    { id: 'card_wild_2', territoryId: null, symbol: 'wild' }
   );
   return shuffle(cards, rng);
 }
 
 export function getCardTradeBonus(setsTradedSoFar: number): number {
-  // Progressive Risk bonus: 4, 6, 8, 10, 12, 15, 20, 25, 30...
-  const table = [4, 6, 8, 10, 12, 15];
-  if (setsTradedSoFar < table.length) {
-    return table[setsTradedSoFar];
-  }
-  return 15 + (setsTradedSoFar - 5) * 5;
+  // Cada canje de la partida vale más que el anterior, para que nadie se atrinchere
+  return Math.min(5 + setsTradedSoFar * 2, 25);
 }
 
 export function isValidCardSet(cards: NetworkCard[]): boolean {
@@ -85,19 +79,6 @@ export function isValidCardSet(cards: NetworkCard[]): boolean {
   const allSame = a === b && b === c;
   const allDifferent = a !== b && b !== c && a !== c;
   return allSame || allDifferent;
-}
-
-export function findAnyValidCardSet(cards: NetworkCard[]): NetworkCard[] | null {
-  if (cards.length < 3) return null;
-  for (let i = 0; i < cards.length - 2; i++) {
-    for (let j = i + 1; j < cards.length - 1; j++) {
-      for (let k = j + 1; k < cards.length; k++) {
-        const combo = [cards[i], cards[j], cards[k]];
-        if (isValidCardSet(combo)) return combo;
-      }
-    }
-  }
-  return null;
 }
 
 export function countPlayerTerritories(
@@ -122,11 +103,11 @@ export function countPlayerBots(
   return count;
 }
 
-export function getPlayerContinents(
+export function getPlayerRegions(
   territories: Record<TerritoryId, TerritoryState>,
   playerId: string
-): ContinentId[] {
-  return CONTINENT_LIST.filter((c) =>
+): RegionId[] {
+  return REGION_LIST.filter((c) =>
     c.territories.every((tid) => territories[tid].ownerId === playerId)
   ).map((c) => c.id);
 }
@@ -134,212 +115,119 @@ export function getPlayerContinents(
 export function calculateReinforcements(
   territories: Record<TerritoryId, TerritoryState>,
   playerId: string
-): { base: number; continentBonus: number; total: number; ownedContinents: ContinentId[] } {
+): { base: number; regionBonus: number; total: number; ownedRegions: RegionId[] } {
   const territoryCount = countPlayerTerritories(territories, playerId);
   const base = Math.max(3, Math.floor(territoryCount / 3));
-  const ownedContinents = getPlayerContinents(territories, playerId);
-  const continentBonus = ownedContinents.reduce((sum, cid) => sum + CONTINENTS[cid].bonus, 0);
+  const ownedRegions = getPlayerRegions(territories, playerId);
+  const regionBonus = ownedRegions.reduce((sum, cid) => sum + REGIONS[cid].bonus, 0);
   return {
     base,
-    continentBonus,
-    total: base + continentBonus,
-    ownedContinents,
+    regionBonus,
+    total: base + regionBonus,
+    ownedRegions,
   };
 }
+
+const REGION_MISSIONS: [string, RegionId[]][] = [
+  ['Atlántico Sur', ['latinoamerica', 'africa']],
+  ['Costa a costa', ['atlantico', 'africa']],
+  ['Ruta de la seda digital', ['interior', 'suez']],
+  ['Cuenca del Pacífico', ['asia', 'pacifico']],
+  ['Travesía larga', ['norteamerica', 'pacifico']],
+  ['Océano Índico', ['suez', 'africa']],
+];
 
 export function generateSecretMissions(
   players: PlayerState[],
   rng: RngFn = Math.random
 ): SecretMission[] {
-  const pool: SecretMission[] = [
-    {
-      id: 'm_na_af',
-      type: 'continents_2',
-      title: 'Eje Transatlántico',
-      description: 'Controla por completo Norteamérica y África.',
-      targetContinents: ['north_america', 'africa'],
-    },
-    {
-      id: 'm_na_oc',
-      type: 'continents_2',
-      title: 'Anillo del Pacífico',
-      description: 'Controla por completo Norteamérica y Oceanía.',
-      targetContinents: ['north_america', 'oceania'],
-    },
-    {
-      id: 'm_as_sa',
-      type: 'continents_2',
-      title: 'Red Hemisférica',
-      description: 'Controla por completo Asia y Sudamérica.',
-      targetContinents: ['asia', 'south_america'],
-    },
-    {
-      id: 'm_as_af',
-      type: 'continents_2',
-      title: 'Corredor Afroasiático',
-      description: 'Controla por completo Asia y África.',
-      targetContinents: ['asia', 'africa'],
-    },
-    {
-      id: 'm_eu_sa_plus',
-      type: 'continents_2',
-      title: 'Dominio Occidental +1',
-      description: 'Controla Europa, Sudamérica y un tercer continente de tu elección.',
-      targetContinents: ['europe', 'south_america'],
-      extraContinent: true,
-    },
-    {
-      id: 'm_eu_oc_plus',
-      type: 'continents_2',
-      title: 'Eje Euro-Pacífico +1',
-      description: 'Controla Europa, Oceanía y un tercer continente de tu elección.',
-      targetContinents: ['europe', 'oceania'],
-      extraContinent: true,
-    },
-    {
-      id: 'm_24',
-      type: 'territories_24',
-      title: 'Propagación Masiva',
-      description: 'Controla al menos 24 nodos en todo el mapa global.',
-    },
-    {
-      id: 'm_18_2',
-      type: 'territories_18_2',
-      title: 'Fortalezas Distribuidas',
-      description: 'Controla al menos 18 nodos y mantén mínimo 2 bots en cada uno.',
-    },
-  ];
-
-  // Add elimination missions for each player when >= 3 players
+  const goal = getNodeGoal(players.length);
+  const strong = goal - 4;
+  const withRegions = goal - 2;
+  const pool: SecretMission[] = REGION_MISSIONS.map(([title, targetRegions]) => ({
+    id: `m_${targetRegions.join('_')}`,
+    type: 'regions',
+    title,
+    description: `Controla ${targetRegions.map((r) => REGIONS[r].name).join(' y ')} al completo y llega a ${withRegions} nodos en total.`,
+    targetRegions,
+    nodes: withRegions,
+  }));
+  pool.push(
+    { id: 'm_nodes', type: 'nodes', title: 'Expansión masiva', description: `Controla ${goal} nodos en cualquier parte del mapa.`, nodes: goal },
+    { id: 'm_fortified', type: 'fortified', title: 'Red blindada', description: `Controla ${strong} nodos con 3 bots o más en cada uno.`, nodes: strong }
+  );
   if (players.length >= 3) {
     for (const target of players) {
       pool.push({
         id: `m_elim_${target.id}`,
-        type: 'eliminate_player',
-        title: `Desmantelar a ${target.name}`,
-        description: `Elimina por completo a ${target.name} (si ya fue eliminado por otro jugador, controla 24 nodos).`,
+        type: 'eliminate',
+        title: `Desconectar a ${target.name}`,
+        description: `Elimina tú a ${target.name}. Si otra facción se adelanta, tu objetivo pasa a ser controlar ${goal} nodos.`,
         targetPlayerId: target.id,
+        nodes: goal,
       });
     }
   }
 
-  const shuffled = shuffle(pool, rng);
-  const assigned: SecretMission[] = [];
-  const usedIds = new Set<string>();
-
-  for (const player of players) {
-    const valid = shuffled.find(
-      (m) =>
-        !usedIds.has(m.id) &&
-        !(m.type === 'eliminate_player' && m.targetPlayerId === player.id)
-    );
-    if (valid) {
-      usedIds.add(valid.id);
-      assigned.push(valid);
-    } else {
-      assigned.push({
-        id: `m_24_fb_${player.id}`,
-        type: 'territories_24',
-        title: 'Propagación Masiva',
-        description: 'Controla al menos 24 nodos en todo el mapa global.',
-      });
-    }
-  }
-
-  return assigned;
+  const left = shuffle(pool, rng);
+  return players.map((player) => left.splice(left.findIndex((m) => m.targetPlayerId !== player.id), 1)[0]);
 }
+
+const countFortified = (state: GameState, playerId: string) =>
+  TERRITORY_IDS.filter((t) => state.territories[t].ownerId === playerId && state.territories[t].bots >= 3).length;
 
 export function checkPlayerVictory(
   state: GameState,
   playerId: string
 ): { won: boolean; reason: string } {
-  const terrCount = countPlayerTerritories(state.territories, playerId);
-  if (terrCount === TERRITORY_IDS.length) {
-    return { won: true, reason: 'Dominación Global: los 42 nodos bajo control.' };
+  const count = countPlayerTerritories(state.territories, playerId);
+  if (count === TERRITORY_IDS.length) {
+    return { won: true, reason: `Red completa: los ${TERRITORY_IDS.length} nodos bajo control.` };
   }
+  const mission = state.players.find((p) => p.id === playerId)?.mission;
+  if (state.gameMode === 'domination' || !mission) return { won: false, reason: '' };
 
-  if (state.gameMode === 'domination') {
-    return { won: false, reason: '' };
-  }
+  const owned = getPlayerRegions(state.territories, playerId);
+  const done =
+    mission.type === 'nodes'
+      ? count >= mission.nodes
+      : mission.type === 'fortified'
+        ? countFortified(state, playerId) >= mission.nodes
+        : mission.type === 'regions'
+          ? count >= mission.nodes && mission.targetRegions!.every((r) => owned.includes(r))
+          : // Eliminar al objetivo gana al instante (ver executeCombatRound); esto es la alternativa
+            Boolean(state.players.find((p) => p.id === mission.targetPlayerId)?.eliminated) && count >= mission.nodes;
+  return { won: done, reason: done ? `Misión cumplida: ${mission.title}. ${mission.description}` : '' };
+}
 
-  const player = state.players.find((p) => p.id === playerId);
-  if (!player || !player.mission) return { won: false, reason: '' };
-
-  const mission = player.mission;
-  if (mission.type === 'territories_24') {
-    if (terrCount >= 24) {
-      return { won: true, reason: `Misión cumplida: ${mission.title} (${terrCount} nodos).` };
-    }
-  } else if (mission.type === 'territories_18_2') {
-    let qualified = 0;
-    for (const tid of TERRITORY_IDS) {
-      if (state.territories[tid].ownerId === playerId && state.territories[tid].bots >= 2) {
-        qualified++;
-      }
-    }
-    if (qualified >= 18) {
-      return {
-        won: true,
-        reason: `Misión cumplida: ${mission.title} (${qualified} nodos reforzados).`,
-      };
-    }
-  } else if (mission.type === 'continents_2' && mission.targetContinents) {
-    const owned = getPlayerContinents(state.territories, playerId);
-    const hasBoth =
-      owned.includes(mission.targetContinents[0]) && owned.includes(mission.targetContinents[1]);
-    if (hasBoth) {
-      if (!mission.extraContinent || owned.length >= 3) {
-        return { won: true, reason: `Misión cumplida: ${mission.title}.` };
-      }
-    }
-  } else if (mission.type === 'eliminate_player' && mission.targetPlayerId) {
-    const target = state.players.find((p) => p.id === mission.targetPlayerId);
-    if (target && target.eliminated) {
-      // If eliminated by this player, they win; fallback rule is 24 territories
-      if (terrCount >= 24) {
-        return { won: true, reason: `Misión alternativa cumplida: 24 nodos controlados.` };
-      }
-      // Tracked via eliminator check at conquest time
-    }
-  }
-
-  return { won: false, reason: '' };
+/** Termina la partida si el jugador ya cumple su objetivo */
+function settleVictory(state: GameState, playerId: string): GameState {
+  if (state.screen !== 'playing') return state;
+  const { won, reason } = checkPlayerVictory(state, playerId);
+  if (!won) return state;
+  const player = state.players.find((p) => p.id === playerId)!;
+  return appendLog({ ...state, screen: 'gameover', winnerId: playerId, winReason: reason }, player.color, `¡Gana ${player.name}! ${reason}`, 'victory');
 }
 
 export function getMissionProgressText(state: GameState, playerId: string): string {
-  const player = state.players.find((p) => p.id === playerId);
-  if (!player) return '';
-  const terrCount = countPlayerTerritories(state.territories, playerId);
-  if (state.gameMode === 'domination' || !player.mission) {
-    return `${terrCount}/42 nodos controlados`;
+  const mission = state.players.find((p) => p.id === playerId)?.mission;
+  const count = countPlayerTerritories(state.territories, playerId);
+  if (!mission) return `${count} de ${TERRITORY_IDS.length} nodos`;
+  if (mission.type === 'nodes') return `${count} de ${mission.nodes} nodos`;
+  if (mission.type === 'fortified') return `${countFortified(state, playerId)} de ${mission.nodes} nodos con 3 bots o más`;
+  if (mission.type === 'regions') {
+    return mission
+      .targetRegions!.map((r) => {
+        const list = REGIONS[r].territories;
+        return `${REGIONS[r].name}: ${list.filter((t) => state.territories[t].ownerId === playerId).length} de ${list.length}`;
+      })
+      .concat(`Total: ${count} de ${mission.nodes}`)
+      .join(' · ');
   }
-  const m = player.mission;
-  const owned = getPlayerContinents(state.territories, playerId);
-  if (m.type === 'territories_24') {
-    return `${terrCount}/24 nodos`;
-  }
-  if (m.type === 'territories_18_2') {
-    const q = TERRITORY_IDS.filter(
-      (tid) => state.territories[tid].ownerId === playerId && state.territories[tid].bots >= 2
-    ).length;
-    return `${q}/18 nodos con ≥2 bots`;
-  }
-  if (m.type === 'continents_2' && m.targetContinents) {
-    const c1 = CONTINENTS[m.targetContinents[0]];
-    const c2 = CONTINENTS[m.targetContinents[1]];
-    const h1 = owned.includes(c1.id) ? '✓' : '○';
-    const h2 = owned.includes(c2.id) ? '✓' : '○';
-    return m.extraContinent
-      ? `${h1} ${c1.name} · ${h2} ${c2.name} · ${owned.length}/3 continentes`
-      : `${h1} ${c1.name} · ${h2} ${c2.name}`;
-  }
-  if (m.type === 'eliminate_player' && m.targetPlayerId) {
-    const target = state.players.find((p) => p.id === m.targetPlayerId);
-    if (!target) return `${terrCount}/24 nodos`;
-    if (target.eliminated) return `Objetivo eliminado (${terrCount}/24 nodos)`;
-    return `${countPlayerTerritories(state.territories, target.id)} nodos restantes de ${target.name}`;
-  }
-  return '';
+  const target = state.players.find((p) => p.id === mission.targetPlayerId)!;
+  return target.eliminated
+    ? `${target.name} ya no juega: ${count} de ${mission.nodes} nodos`
+    : `A ${target.name} le quedan ${countPlayerTerritories(state.territories, target.id)} nodos`;
 }
 
 export function resolveDiceRoll(attackerDice: number[], defenderDice: number[]): CombatRollResult {
@@ -352,7 +240,7 @@ export function resolveDiceRoll(attackerDice: number[], defenderDice: number[]):
   const comparisons: { atk: number; def: number; atkWon: boolean }[] = [];
 
   for (let i = 0; i < pairCount; i++) {
-    // Official Risk rule: ties ALWAYS go to the defender
+    // En caso de empate gana la defensa
     const atkWon = atkSorted[i] > defSorted[i];
     if (atkWon) {
       defenderLosses++;
@@ -379,34 +267,21 @@ export function canFortifyPath(
   territories: Record<TerritoryId, TerritoryState>,
   playerId: string,
   fromId: TerritoryId,
-  toId: TerritoryId
+  toId: TerritoryId,
+  cutLink: string | null = null
 ): boolean {
   if (fromId === toId) return false;
   if (territories[fromId].ownerId !== playerId || territories[toId].ownerId !== playerId) {
     return false;
   }
-  if (territories[fromId].bots < 2) return false;
-
-  const visited = new Set<TerritoryId>([fromId]);
-  const queue: TerritoryId[] = [fromId];
-
-  while (queue.length > 0) {
-    const curr = queue.shift()!;
-    for (const neighbor of TERRITORIES[curr].neighbors) {
-      if (neighbor === toId) return true;
-      if (!visited.has(neighbor) && territories[neighbor].ownerId === playerId) {
-        visited.add(neighbor);
-        queue.push(neighbor);
-      }
-    }
-  }
-  return false;
+  return getFortifyReachable(territories, playerId, fromId, cutLink).includes(toId);
 }
 
 export function getFortifyReachable(
   territories: Record<TerritoryId, TerritoryState>,
   playerId: string,
-  fromId: TerritoryId
+  fromId: TerritoryId,
+  cutLink: string | null = null
 ): TerritoryId[] {
   if (territories[fromId].ownerId !== playerId || territories[fromId].bots < 2) return [];
   const visited = new Set<TerritoryId>([fromId]);
@@ -415,7 +290,7 @@ export function getFortifyReachable(
 
   while (queue.length > 0) {
     const curr = queue.shift()!;
-    for (const neighbor of TERRITORIES[curr].neighbors) {
+    for (const neighbor of neighborsOf(curr, cutLink)) {
       if (!visited.has(neighbor) && territories[neighbor].ownerId === playerId) {
         visited.add(neighbor);
         reachable.push(neighbor);
@@ -429,10 +304,11 @@ export function getFortifyReachable(
 export function getAttackableTargets(
   territories: Record<TerritoryId, TerritoryState>,
   playerId: string,
-  fromId: TerritoryId
+  fromId: TerritoryId,
+  cutLink: string | null = null
 ): TerritoryId[] {
   if (territories[fromId].ownerId !== playerId || territories[fromId].bots < 2) return [];
-  return TERRITORIES[fromId].neighbors.filter((n) => territories[n].ownerId !== playerId);
+  return neighborsOf(fromId, cutLink).filter((n) => territories[n].ownerId !== playerId);
 }
 
 export function createLog(
@@ -495,7 +371,6 @@ export function drawCardFromDeck(
 export interface GameOptions {
   aiDifficulty?: AIDifficulty;
   educationalMode?: boolean;
-  colorblindMode?: boolean;
 }
 
 export function createNewGame(
@@ -509,7 +384,7 @@ export function createNewGame(
     const color = FACTION_COLORS.find((c) => c.id === cfg.colorId) ?? FACTION_COLORS[0];
     return {
       id: cfg.id,
-      name: cfg.name.trim() || `Facción ${cfg.colorId}`,
+      name: cfg.name.trim() || `Facción ${color.label}`,
       colorId: color.id,
       color: color.hex,
       darkColor: color.darkHex,
@@ -531,13 +406,12 @@ export function createNewGame(
   }
 
   const shuffledTerritories = shuffle([...TERRITORY_IDS], rng);
-  const initialBots = getInitialBotsPerPlayer(players.length);
   const territories = {} as Record<TerritoryId, TerritoryState>;
   const setupPool: Record<string, number> = {};
 
-  for (const p of players) {
-    setupPool[p.id] = initialBots;
-  }
+  players.forEach((p, seat) => {
+    setupPool[p.id] = getInitialBots(players.length, seat);
+  });
 
   shuffledTerritories.forEach((tid, idx) => {
     const owner = players[idx % players.length];
@@ -571,13 +445,12 @@ export function createNewGame(
     deployMode === 'auto' ? calculateReinforcements(territories, firstPlayer.id).total : 1;
 
   let state: GameState = {
-    version: 1,
+    version: 2,
     screen: 'playing',
     gameMode,
     deployMode,
     aiDifficulty: options.aiDifficulty ?? 'tactical',
     educationalMode: options.educationalMode ?? true,
-    colorblindMode: options.colorblindMode ?? false,
     players,
     territories,
     deck: createDeck(rng),
@@ -591,15 +464,17 @@ export function createNewGame(
     conqueredThisTurn: false,
     fortifyUsed: false,
     mustTradeMidTurn: false,
-    setupRoundIndex: 0,
     setupPool,
     selectedFrom: null,
     selectedTo: null,
     combat: null,
     activeEventId: null,
-    triviaUsedKeys: [],
-    triviaCorrectCount: 0,
-    triviaAttemptedCount: 0,
+    cutLink: null,
+    quiz: null,
+    quizDeck: shuffle(QUESTIONS.map((q) => q.id), rng),
+    quizUsedKey: '',
+    quizCorrect: 0,
+    quizTotal: 0,
     winnerId: null,
     winReason: '',
     logs: [],
@@ -610,12 +485,18 @@ export function createNewGame(
     state,
     firstPlayer.color,
     deployMode === 'manual'
-      ? `Operación iniciada. Despliegue manual por turnos (${players.length} facciones).`
-      : `Operación iniciada. Turno de ${firstPlayer.name}: +${initialReinforce} bots de despliegue.`,
+      ? `Empieza la partida. Colocad los bots iniciales por turnos.`
+      : `Empieza la partida. Turno de ${firstPlayer.name}: +${initialReinforce} bots.`,
     'info'
   );
 
   return state;
+}
+
+/** Con 5 cartas o más al desplegar, o tras quedarse las de un rival, hay que canjear antes de seguir */
+export function mustTradeCards(state: GameState): boolean {
+  const cards = state.players[state.currentPlayerIndex].cards.length;
+  return cards >= 5 && (state.phase === 'reinforce' || state.mustTradeMidTurn);
 }
 
 export function tradeCardSet(
@@ -625,6 +506,9 @@ export function tradeCardSet(
 ): { state: GameState; ok: boolean; bonus: number; territoryBonusIds: TerritoryId[]; error?: string } {
   const player = state.players.find((p) => p.id === playerId);
   if (!player) return { state, ok: false, bonus: 0, territoryBonusIds: [], error: 'Jugador no válido' };
+  if (state.phase !== 'reinforce' && !state.mustTradeMidTurn) {
+    return { state, ok: false, bonus: 0, territoryBonusIds: [], error: 'Solo se canjea durante el despliegue.' };
+  }
 
   const selected = cardIds
     .map((id) => player.cards.find((c) => c.id === id))
@@ -636,7 +520,7 @@ export function tradeCardSet(
       ok: false,
       bonus: 0,
       territoryBonusIds: [],
-      error: 'Selecciona 3 símbolos iguales, 3 distintos o usa comodines Zero-Day.',
+      error: 'Elige tres cartas iguales, tres distintas o un grupo con comodín.',
     };
   }
 
@@ -644,7 +528,7 @@ export function tradeCardSet(
   const selectedIds = new Set(cardIds);
   const remainingCards = player.cards.filter((c) => !selectedIds.has(c.id));
 
-  // Classic Risk: +2 bonus bots directly on any territory matching a traded card owned by player
+  // Cada carta de un nodo propio deja además 2 bots en ese nodo
   const territories = { ...state.territories };
   const territoryBonusIds: TerritoryId[] = [];
   for (const card of selected) {
@@ -675,17 +559,17 @@ export function tradeCardSet(
 
   const extraText =
     territoryBonusIds.length > 0
-      ? ` (+2 bots en ${territoryBonusIds.map((t) => TERRITORIES[t].shortName).join(', ')})`
+      ? ` (+2 bots en ${territoryBonusIds.map((t) => TERRITORIES[t].name).join(', ')})`
       : '';
 
   next = appendLog(
     next,
     player.color,
-    `${player.name} canjeó un set de cartas: +${bonus} bots${extraText}.`,
+    `${player.name} canjeó tres cartas: +${bonus} bots${extraText}.`,
     'card'
   );
 
-  return { state: next, ok: true, bonus, territoryBonusIds };
+  return { state: settleVictory(next, playerId), ok: true, bonus, territoryBonusIds };
 }
 
 export function deployBots(
@@ -726,7 +610,7 @@ export function deployBots(
       next = appendLog(
         next,
         firstPlayer.color,
-        `Despliegue inicial completado. Turno de ${firstPlayer.name}: +${firstReinf} bots.`,
+        `Bots iniciales colocados. Turno de ${firstPlayer.name}: +${firstReinf} bots.`,
         'info'
       );
       return next;
@@ -746,29 +630,31 @@ export function deployBots(
       setupPool: nextPool,
       currentPlayerIndex: nextIdx,
       reinforcementsLeft: nextPool[state.players[nextIdx].id] ?? 0,
-      selectedFrom: territoryId,
     };
   }
 
-  if (state.phase !== 'reinforce' || state.reinforcementsLeft <= 0) return state;
+  // En ataque solo quedan bots por colocar tras un canje a mitad de turno
+  if ((state.phase !== 'reinforce' && state.phase !== 'attack') || state.reinforcementsLeft <= 0) return state;
+  if (state.combat || mustTradeCards(state)) return state;
   const place = Math.min(amount, state.reinforcementsLeft);
   const nextTerrs = {
     ...state.territories,
     [territoryId]: { ...terr, bots: terr.bots + place },
   };
-  const nextHistory = [...(state.deployHistory ?? []), { territoryId, amount: place }];
-  return {
+  const nextHistory = [...state.deployHistory, { territoryId, amount: place }];
+  const next: GameState = {
     ...state,
     territories: nextTerrs,
     reinforcementsLeft: state.reinforcementsLeft - place,
     deployHistory: nextHistory,
-    selectedFrom: territoryId,
   };
+  // Con todo colocado ya no se puede deshacer hacia una partida ganada
+  return next.reinforcementsLeft === 0 ? settleVictory(next, player.id) : next;
 }
 
 export function undoLastDeploy(state: GameState): GameState {
   if (state.phase !== 'reinforce') return state;
-  const history = state.deployHistory ?? [];
+  const history = state.deployHistory;
   if (history.length === 0) return state;
   const last = history[history.length - 1];
   const terr = state.territories[last.territoryId];
@@ -786,7 +672,7 @@ export function undoLastDeploy(state: GameState): GameState {
 
 export function undeploySingleBot(state: GameState, territoryId: TerritoryId): GameState {
   if (state.phase !== 'reinforce') return state;
-  const history = [...(state.deployHistory ?? [])];
+  const history = [...state.deployHistory];
   const idx = [...history].reverse().findIndex((h) => h.territoryId === territoryId);
   if (idx === -1) return state;
   const realIdx = history.length - 1 - idx;
@@ -849,10 +735,10 @@ export function applyCyberEvent(
         territories[pick] = { ...territories[pick], bots: territories[pick].bots + event.amount };
       }
     }
-  } else if (event.effectType === 'bonus_continent_holder') {
+  } else if (event.effectType === 'bonus_region_holder') {
     for (const p of state.players) {
       if (p.eliminated) continue;
-      const conts = getPlayerContinents(territories, p.id);
+      const conts = getPlayerRegions(territories, p.id);
       if (conts.length > 0) {
         const borders = TERRITORY_IDS.filter(
           (t) =>
@@ -881,16 +767,32 @@ export function applyCyberEvent(
     }
   }
 
+  let cutLink = state.cutLink;
+  let detail = '';
+  if (event.effectType === 'cut_link') {
+    const cables = LINKS.filter((l) => l.cable);
+    const link = cables[Math.floor(rng() * cables.length)];
+    cutLink = link.id;
+    detail = ` (${TERRITORIES[link.from].name} – ${TERRITORIES[link.to].name})`;
+  } else if (event.effectType === 'lose_biggest') {
+    const top = [...TERRITORY_IDS].sort((a, b) => territories[b].bots - territories[a].bots)[0];
+    const lost = Math.min(event.amount, territories[top].bots - 1);
+    territories[top] = { ...territories[top], bots: territories[top].bots - lost };
+    detail = ` (${TERRITORIES[top].name}: -${lost})`;
+  }
+
   let next: GameState = {
     ...state,
     territories,
     reinforcementsLeft,
-    activeEventId: event.id,
+    cutLink,
+    // Si solo juega la CPU no hay nadie que tenga que leer el aviso
+    activeEventId: state.players.some((p) => !p.isAI) ? event.id : null,
   };
   next = appendLog(
     next,
     activePlayer?.color ?? '#38bdf8',
-    `Evento SOC — ${event.title}: ${event.effectSummary}`,
+    `${event.title}: ${event.effectSummary}${detail}`,
     'info'
   );
   return next;
@@ -907,7 +809,9 @@ export function startCombat(
   if (!player || !from || !to) return state;
   if (from.ownerId !== player.id || to.ownerId === player.id) return state;
   if (from.bots < 2) return state;
-  if (!TERRITORIES[fromId].neighbors.includes(toId)) return state;
+  if (state.phase !== 'attack' || state.combat || state.screen !== 'playing') return state;
+  if (mustTradeCards(state) || state.reinforcementsLeft > 0) return state;
+  if (!neighborsOf(fromId, state.cutLink).includes(toId)) return state;
 
   const maxAtkDice = Math.min(3, from.bots - 1);
   const maxDefDice = Math.min(2, to.bots);
@@ -920,7 +824,6 @@ export function startCombat(
     attackerDiceCount: maxAtkDice,
     defenderDiceCount: maxDefDice,
     lastRoll: null,
-    isRolling: false,
     conquered: false,
     minMoveBots: maxAtkDice,
     maxMoveBots: from.bots - 1,
@@ -928,7 +831,7 @@ export function startCombat(
     roundsFought: 0,
     totalAtkLost: 0,
     totalDefLost: 0,
-    capturedContinent: null,
+    capturedRegion: null,
     eliminatedPlayerId: null,
     capturedCardsCount: 0,
   };
@@ -974,21 +877,17 @@ export function executeCombatRound(
   const defender = state.players.find((p) => p.id === combat.defenderId)!;
 
   let players = state.players;
-  let capturedContinent: ContinentId | null = null;
+  let capturedRegion: RegionId | null = null;
   let eliminatedPlayerId: string | null = null;
   let capturedCardsCount = 0;
   let conqueredThisTurn = state.conqueredThisTurn;
   let mustTradeMidTurn = state.mustTradeMidTurn;
-  let winnerId = state.winnerId;
-  let winReason = state.winReason;
-  let screen = state.screen;
 
   let nextCombat: ActiveCombat = {
     ...combat,
     attackerDiceCount: Math.min(atkCount, Math.max(1, nextFromBots - 1)),
     defenderDiceCount: Math.min(2, Math.max(1, nextToBots)),
     lastRoll: roll,
-    isRolling: false,
     conquered,
     minMoveBots: atkCount,
     maxMoveBots: Math.max(atkCount, nextFromBots - 1),
@@ -996,7 +895,7 @@ export function executeCombatRound(
     roundsFought: combat.roundsFought + 1,
     totalAtkLost: combat.totalAtkLost + roll.attackerLosses,
     totalDefLost: combat.totalDefLost + roll.defenderLosses,
-    capturedContinent: null,
+    capturedRegion: null,
     eliminatedPlayerId: null,
     capturedCardsCount: 0,
   };
@@ -1008,9 +907,9 @@ export function executeCombatRound(
   };
 
   if (conquered) {
-    // Check continent control before conquest
-    const targetCont = TERRITORIES[combat.toId].continent;
-    const hadContBefore = CONTINENTS[targetCont].territories.every(
+    // ¿Tenía ya la región antes de conquistar?
+    const targetRegion = TERRITORIES[combat.toId].region;
+    const hadRegionBefore = REGIONS[targetRegion].territories.every(
       (tid) => state.territories[tid].ownerId === attacker.id
     );
 
@@ -1025,11 +924,11 @@ export function executeCombatRound(
       pendingMoveBots: nextFromBots - 1,
     };
 
-    const hasContAfter = CONTINENTS[targetCont].territories.every(
+    const hasRegionAfter = REGIONS[targetRegion].territories.every(
       (tid) => territories[tid].ownerId === attacker.id
     );
-    if (!hadContBefore && hasContAfter) {
-      capturedContinent = targetCont;
+    if (!hadRegionBefore && hasRegionAfter) {
+      capturedRegion = targetRegion;
     }
 
     conqueredThisTurn = true;
@@ -1068,7 +967,7 @@ export function executeCombatRound(
       );
     }
 
-    nextCombat.capturedContinent = capturedContinent;
+    nextCombat.capturedRegion = capturedRegion;
     nextCombat.eliminatedPlayerId = eliminatedPlayerId;
     nextCombat.capturedCardsCount = capturedCardsCount;
 
@@ -1084,16 +983,16 @@ export function executeCombatRound(
     next = appendLog(
       next,
       attacker.color,
-      `${attacker.name} vulneró ${TERRITORIES[combat.toId].shortName} desde ${TERRITORIES[combat.fromId].shortName}.`,
+      `${attacker.name} tomó ${TERRITORIES[combat.toId].name} desde ${TERRITORIES[combat.fromId].name}.`,
       'conquest'
     );
 
-    if (capturedContinent) {
+    if (capturedRegion) {
       next = appendLog(
         next,
         attacker.color,
-        `¡${attacker.name} controla ${CONTINENTS[capturedContinent].name} (+${CONTINENTS[capturedContinent].bonus} bots/turno)!`,
-        'continent'
+        `¡${attacker.name} controla ${REGIONS[capturedRegion].name} (+${REGIONS[capturedRegion].bonus} bots por turno)!`,
+        'region'
       );
     }
 
@@ -1101,46 +1000,25 @@ export function executeCombatRound(
       next = appendLog(
         next,
         attacker.color,
-        `¡${defender.name} eliminado! ${attacker.name} confiscó ${capturedCardsCount} cartas.`,
+        `¡${defender.name} queda fuera! ${attacker.name} se queda sus cartas (${capturedCardsCount}).`,
         'eliminate'
       );
 
-      // Direct elimination secret mission win check
-      if (
-        next.gameMode === 'missions' &&
-        attacker.mission?.type === 'eliminate_player' &&
-        attacker.mission.targetPlayerId === defender.id
-      ) {
-        winnerId = attacker.id;
-        winReason = `Misión cumplida: ${attacker.mission.title}.`;
-        screen = 'gameover';
+      // Eliminar en persona al objetivo de la misión gana la partida
+      const mission = attacker.mission;
+      if (next.gameMode === 'missions' && mission?.type === 'eliminate' && mission.targetPlayerId === defender.id) {
+        const winReason = `Misión cumplida: ${mission.title}.`;
+        next = { ...next, winnerId: attacker.id, winReason, screen: 'gameover' };
+        next = appendLog(next, attacker.color, `¡Gana ${attacker.name}! ${winReason}`, 'victory');
       }
     }
 
-    // Check general victory condition
-    if (!winnerId) {
-      const vic = checkPlayerVictory(next, attacker.id);
-      if (vic.won) {
-        winnerId = attacker.id;
-        winReason = vic.reason;
-        screen = 'gameover';
-      }
-    }
-
-    if (winnerId) {
-      next = {
-        ...next,
-        winnerId,
-        winReason,
-        screen,
-      };
-      next = appendLog(next, attacker.color, `¡VICTORIA de ${attacker.name}! ${winReason}`, 'victory');
-    }
+    next = settleVictory(next, attacker.id);
   } else {
     next = appendLog(
       next,
       attacker.color,
-      `${TERRITORIES[combat.fromId].shortName} → ${TERRITORIES[combat.toId].shortName}: Atk -${roll.attackerLosses} / Def -${roll.defenderLosses}.`,
+      `${TERRITORIES[combat.fromId].name} → ${TERRITORIES[combat.toId].name}: ataque -${roll.attackerLosses}, defensa -${roll.defenderLosses}.`,
       'attack'
     );
   }
@@ -1176,13 +1054,15 @@ export function confirmConquestMove(state: GameState, moveBots: number): GameSta
     [toId]: { ...state.territories[toId], bots: desired },
   };
 
-  return {
+  const next: GameState = {
     ...state,
     territories,
     combat: null,
-    selectedFrom: toId,
+    // Se sigue atacando desde el nodo recién tomado, si puede
+    selectedFrom: desired >= 2 ? toId : null,
     selectedTo: null,
   };
+  return settleVictory(next, state.territories[toId].ownerId);
 }
 
 export function closeCombatModal(state: GameState): GameState {
@@ -1204,11 +1084,11 @@ export function executeFortify(
 ): GameState {
   const player = state.players[state.currentPlayerIndex];
   if (!player || state.phase !== 'fortify' || state.fortifyUsed) return state;
-  if (!canFortifyPath(state.territories, player.id, fromId, toId)) return state;
+  if (!canFortifyPath(state.territories, player.id, fromId, toId, state.cutLink)) return state;
 
   const from = state.territories[fromId];
   const to = state.territories[toId];
-  const move = Math.max(1, Math.min(from.bots - 1, amount));
+  const move = Math.max(1, Math.min(from.bots - 1, Math.floor(amount)));
 
   const territories = {
     ...state.territories,
@@ -1220,18 +1100,18 @@ export function executeFortify(
     ...state,
     territories,
     fortifyUsed: true,
-    selectedFrom: toId,
+    selectedFrom: null,
     selectedTo: null,
   };
 
   next = appendLog(
     next,
     player.color,
-    `${player.name} movió ${move} bots de ${TERRITORIES[fromId].shortName} a ${TERRITORIES[toId].shortName}.`,
+    `${player.name} movió ${move} bots de ${TERRITORIES[fromId].name} a ${TERRITORIES[toId].name}.`,
     'fortify'
   );
 
-  return next;
+  return settleVictory(next, player.id);
 }
 
 export function advancePhase(state: GameState, rng: RngFn = Math.random): GameState {
@@ -1240,8 +1120,7 @@ export function advancePhase(state: GameState, rng: RngFn = Math.random): GameSt
   if (!player) return state;
 
   if (state.phase === 'reinforce') {
-    if (player.cards.length >= 5) return state; // Must trade cards first
-    if (state.reinforcementsLeft > 0) return state; // Must deploy all bots first
+    if (mustTradeCards(state) || state.reinforcementsLeft > 0) return state;
     return {
       ...state,
       phase: 'attack',
@@ -1252,11 +1131,11 @@ export function advancePhase(state: GameState, rng: RngFn = Math.random): GameSt
   }
 
   if (state.phase === 'attack') {
-    if (state.mustTradeMidTurn && player.cards.length >= 5) return state;
+    if (mustTradeCards(state) || state.reinforcementsLeft > 0) return state;
     let next: GameState = state;
     if (state.conqueredThisTurn) {
       next = drawCardFromDeck(next, player.id, rng);
-      next = appendLog(next, player.color, `${player.name} robó 1 Carta de Red.`, 'card');
+      next = appendLog(next, player.color, `${player.name} se lleva una carta.`, 'card');
     }
     return {
       ...next,
@@ -1290,12 +1169,13 @@ export function advancePhase(state: GameState, rng: RngFn = Math.random): GameSt
       conqueredThisTurn: false,
       fortifyUsed: false,
       mustTradeMidTurn: false,
+      quiz: null,
       selectedFrom: null,
       selectedTo: null,
       combat: null,
     };
 
-    const bonusTxt = reinf.continentBonus > 0 ? ` (${reinf.base} base + ${reinf.continentBonus} cont.)` : '';
+    const bonusTxt = reinf.regionBonus > 0 ? ` (${reinf.base} base + ${reinf.regionBonus} por regiones)` : '';
     next = appendLog(
       next,
       nextPlayer.color,
@@ -1303,14 +1183,65 @@ export function advancePhase(state: GameState, rng: RngFn = Math.random): GameSt
       'info'
     );
 
-    // Every 2 rounds in Educational Mode, trigger a global cybersecurity event
-    if (state.educationalMode && wrappedNewRound && nextTurn % 2 === 0 && !nextPlayer.isAI) {
-      const ev = CYBER_EVENTS[Math.floor(rng() * CYBER_EVENTS.length)];
-      next = applyCyberEvent(next, ev, rng);
+    if (wrappedNewRound) {
+      if (next.cutLink) {
+        next = appendLog({ ...next, cutLink: null }, '#38bdf8', 'El cable averiado vuelve a funcionar.', 'info');
+      }
+      // Un evento cada dos rondas, juegue quien juegue primero
+      if (state.educationalMode && nextTurn % 2 === 0) {
+        next = applyCyberEvent(next, CYBER_EVENTS[Math.floor(rng() * CYBER_EVENTS.length)], rng);
+      }
     }
 
     return next;
   }
 
   return state;
+}
+
+// ================= RETO DE CIBERSEGURIDAD =================
+
+const quizKey = (state: GameState) => `${state.turnNumber}-${state.players[state.currentPlayerIndex].id}`;
+
+export function canTakeQuiz(state: GameState): boolean {
+  const player = state.players[state.currentPlayerIndex];
+  return (
+    state.screen === 'playing' &&
+    state.educationalMode &&
+    state.phase === 'reinforce' &&
+    !player.isAI &&
+    !state.quiz &&
+    state.quizUsedKey !== quizKey(state)
+  );
+}
+
+/** Saca la siguiente pregunta de la baraja; al agotarse se vuelve a barajar entera */
+export function openQuiz(state: GameState, rng: RngFn = Math.random): GameState {
+  if (!canTakeQuiz(state)) return state;
+  const deck = state.quizDeck.length > 0 ? state.quizDeck : shuffle(QUESTIONS.map((q) => q.id), rng);
+  return {
+    ...state,
+    quiz: { questionId: deck[0], order: shuffle([0, 1, 2, 3], rng), selected: null },
+    quizDeck: deck.slice(1),
+    quizUsedKey: quizKey(state),
+  };
+}
+
+/** La primera opción de cada pregunta es la correcta; se muestran barajadas */
+export function answerQuiz(state: GameState, option: number): GameState {
+  if (!state.quiz || state.quiz.selected !== null) return state;
+  const player = state.players[state.currentPlayerIndex];
+  const correct = option === 0;
+  return appendLog(
+    {
+      ...state,
+      quiz: { ...state.quiz, selected: option },
+      reinforcementsLeft: state.reinforcementsLeft + (correct ? 1 : 0),
+      quizCorrect: state.quizCorrect + (correct ? 1 : 0),
+      quizTotal: state.quizTotal + 1,
+    },
+    player.color,
+    correct ? `${player.name} acierta el reto: +1 bot.` : `${player.name} falla el reto.`,
+    'info'
+  );
 }

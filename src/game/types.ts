@@ -1,97 +1,85 @@
-export type ContinentId =
-  | 'north_america'
-  | 'south_america'
-  | 'europe'
+export type RegionId =
+  | 'norteamerica'
+  | 'latinoamerica'
+  | 'atlantico'
+  | 'interior'
   | 'africa'
+  | 'suez'
   | 'asia'
-  | 'oceania';
+  | 'pacifico';
 
 export type TerritoryId =
-  // North America (9)
-  | 'alaska'
-  | 'northwest_territory'
-  | 'greenland'
-  | 'alberta'
-  | 'ontario'
-  | 'quebec'
-  | 'western_us'
-  | 'eastern_us'
-  | 'central_america'
-  // South America (4)
-  | 'venezuela'
-  | 'peru'
-  | 'brazil'
-  | 'argentina'
-  // Europe (7)
-  | 'iceland'
-  | 'great_britain'
-  | 'scandinavia'
-  | 'northern_europe'
-  | 'western_europe'
-  | 'southern_europe'
-  | 'ukraine'
-  // Africa (6)
-  | 'north_africa'
-  | 'egypt'
-  | 'east_africa'
-  | 'congo'
-  | 'south_africa'
-  | 'madagascar'
-  // Asia (12)
-  | 'ural'
-  | 'siberia'
-  | 'yakutsk'
-  | 'kamchatka'
-  | 'irkutsk'
-  | 'mongolia'
-  | 'japan'
-  | 'afghanistan'
-  | 'china'
-  | 'middle_east'
-  | 'india'
-  | 'siam'
-  // Oceania (4)
-  | 'indonesia'
-  | 'new_guinea'
-  | 'western_australia'
-  | 'eastern_australia';
+  | 'seattle'
+  | 'losangeles'
+  | 'dallas'
+  | 'ashburn'
+  | 'miami'
+  | 'mexico'
+  | 'panama'
+  | 'fortaleza'
+  | 'saopaulo'
+  | 'valparaiso'
+  | 'dublin'
+  | 'londres'
+  | 'paris'
+  | 'bilbao'
+  | 'lisboa'
+  | 'amsterdam'
+  | 'frankfurt'
+  | 'marsella'
+  | 'estocolmo'
+  | 'varsovia'
+  | 'dakar'
+  | 'luanda'
+  | 'ciudaddelcabo'
+  | 'mombasa'
+  | 'alejandria'
+  | 'yibuti'
+  | 'fujairah'
+  | 'bombay'
+  | 'singapur'
+  | 'yakarta'
+  | 'hongkong'
+  | 'busan'
+  | 'tokio'
+  | 'guam'
+  | 'perth'
+  | 'sidney';
 
 export type CardSymbol = 'bot' | 'exploit' | 'rootkit' | 'wild';
 
 export interface TerritoryDef {
   id: TerritoryId;
   name: string;
-  shortName: string;
-  code: string;
-  continent: ContinentId;
+  region: RegionId;
   neighbors: TerritoryId[];
-  /** SVG path `d` attribute in 1200x620 viewBox */
-  path: string;
-  /** Center coordinates for circular troop badge */
-  cx: number;
-  cy: number;
-  /** Optional label offset if different from badge center */
-  lx?: number;
-  ly?: number;
+  /** Centro del nodo en el mapa */
+  x: number;
+  y: number;
+  /** Lado en el que va el rótulo: abajo, arriba, izquierda o derecha */
+  side: 'b' | 't' | 'l' | 'r';
+  role: string;
+  fact: string;
+  tip: string;
 }
 
-export interface ContinentDef {
-  id: ContinentId;
+export interface RegionDef {
+  id: RegionId;
   name: string;
   bonus: number;
   color: string;
-  stroke: string;
   territories: TerritoryId[];
   labelX: number;
   labelY: number;
 }
 
-export interface SeaCable {
+export interface LinkDef {
   id: string;
   from: TerritoryId;
   to: TerritoryId;
-  /** Optional custom curved SVG path(s) for sea cables (e.g. wrap-around) */
-  paths: string[];
+  /** Nombre del cable submarino, o null si el enlace va por tierra */
+  cable: string | null;
+  wraps: boolean;
 }
 
 export interface FactionColorOption {
@@ -100,30 +88,25 @@ export interface FactionColorOption {
   hex: string;
   darkHex: string;
   lightHex: string;
-  textHex: string;
 }
 
 export interface NetworkCard {
   id: string;
   territoryId: TerritoryId | null; // null for Zero-Day wildcards
-  territoryName: string;
   symbol: CardSymbol;
 }
 
-export type MissionType =
-  | 'continents_2'
-  | 'territories_24'
-  | 'territories_18_2'
-  | 'eliminate_player';
+export type MissionType = 'regions' | 'nodes' | 'fortified' | 'eliminate';
 
 export interface SecretMission {
   id: string;
   type: MissionType;
   title: string;
   description: string;
-  targetContinents?: [ContinentId, ContinentId];
+  targetRegions?: RegionId[];
   targetPlayerId?: string;
-  extraContinent?: boolean; // classic: NA+AF, NA+OC, AS+SA, AS+AF, EU+SA+3rd, EU+OC+3rd
+  /** Nodos necesarios (también como alternativa si otro elimina a tu objetivo) */
+  nodes: number;
 }
 
 export type AIDifficulty = 'basic' | 'tactical' | 'apt';
@@ -180,7 +163,6 @@ export interface ActiveCombat {
   attackerDiceCount: number;
   defenderDiceCount: number;
   lastRoll: CombatRollResult | null;
-  isRolling: boolean;
   conquered: boolean;
   minMoveBots: number;
   maxMoveBots: number;
@@ -188,7 +170,7 @@ export interface ActiveCombat {
   roundsFought: number;
   totalAtkLost: number;
   totalDefLost: number;
-  capturedContinent: ContinentId | null;
+  capturedRegion: RegionId | null;
   eliminatedPlayerId: string | null;
   capturedCardsCount: number;
 }
@@ -198,7 +180,14 @@ export interface LogEntry {
   turn: number;
   color: string;
   message: string;
-  kind: 'info' | 'attack' | 'conquest' | 'card' | 'fortify' | 'continent' | 'eliminate' | 'victory';
+  kind: 'info' | 'attack' | 'conquest' | 'card' | 'fortify' | 'region' | 'eliminate' | 'victory';
+}
+
+export interface QuizState {
+  questionId: string;
+  /** Orden en el que se muestran las opciones */
+  order: number[];
+  selected: number | null;
 }
 
 export interface GameState {
@@ -206,9 +195,8 @@ export interface GameState {
   screen: GameScreen;
   gameMode: GameMode;
   deployMode: DeployMode;
-  aiDifficulty?: AIDifficulty;
-  educationalMode?: boolean;
-  colorblindMode?: boolean;
+  aiDifficulty: AIDifficulty;
+  educationalMode: boolean;
   players: PlayerState[];
   territories: Record<TerritoryId, TerritoryState>;
   deck: NetworkCard[];
@@ -217,20 +205,25 @@ export interface GameState {
   turnNumber: number;
   phase: TurnPhase;
   reinforcementsLeft: number;
-  deployHistory?: DeployHistoryItem[];
+  deployHistory: DeployHistoryItem[];
   cardSetsTraded: number;
   conqueredThisTurn: boolean;
   fortifyUsed: boolean;
   mustTradeMidTurn: boolean;
-  setupRoundIndex: number;
   setupPool: Record<string, number>;
   selectedFrom: TerritoryId | null;
   selectedTo: TerritoryId | null;
   combat: ActiveCombat | null;
-  activeEventId?: string | null;
-  triviaUsedKeys?: string[];
-  triviaCorrectCount?: number;
-  triviaAttemptedCount?: number;
+  activeEventId: string | null;
+  /** Enlace averiado hasta que termine la ronda */
+  cutLink: string | null;
+  quiz: QuizState | null;
+  /** Preguntas pendientes, barajadas */
+  quizDeck: string[];
+  /** Turno en el que se usó el último reto, para no repetir */
+  quizUsedKey: string;
+  quizCorrect: number;
+  quizTotal: number;
   winnerId: string | null;
   winReason: string;
   logs: LogEntry[];
